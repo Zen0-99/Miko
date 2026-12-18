@@ -290,12 +290,13 @@ describe('GET /v1/providers/tiers', () => {
             providers: Record<string, {
                 dynamic_tier: string | null; tier_cap: string | null;
                 minted_count: number; solidified_count: number;
+                confirm_count: number;
             }>;
         }>();
         expect(body.version).toBe(RULESET.version);
         expect(body.providers[p]).toEqual({
             dynamic_tier: null, tier_cap: 'B',
-            minted_count: 1, solidified_count: 1,
+            minted_count: 1, solidified_count: 1, confirm_count: 0,
         });
     });
 

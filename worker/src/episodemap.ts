@@ -321,7 +321,8 @@ export async function handleCanonizeEpisodes(req: Request, env: Env): Promise<Re
             ));
         }
     }
-    await env.COMMENTS_DB.batch(writes);
+    // D1 rejects an empty batch (mirrors the chaptermap guard).
+    if (writes.length > 0) await env.COMMENTS_DB.batch(writes);
     // Post-batch lifecycle effects — the just-queued confirm rows are
     // now visible to the ledger (SD-10), and a solidify clears pending
     // so THIS request's remerge publishes the feed into canon.

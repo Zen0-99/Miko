@@ -129,7 +129,8 @@ describe('chapters/canonize', () => {
         const work = 'mk:mb:diverge2';
         // Licensed-empty MangaDex feed + a single real crawler feed —
         // nothing to corroborate against, nothing to flag.
-        await canonize({ work_id: work, feeds: [{ source_key: 'mangadex', chapters: [] }] });
+        const empty = await canonize({ work_id: work, feeds: [{ source_key: 'mangadex', chapters: [] }] });
+        expect(empty.status).toBe(200);
         await canonize({
             work_id: work,
             feeds: [feed('weeb', Array.from({ length: 15 }, (_, i) => `Chapter ${i + 1}`))],

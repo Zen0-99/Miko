@@ -164,13 +164,17 @@ describe('POST /v1/bindings/vote — the exclusive slot', () => {
         // so this is exact.
         expect(await points(SRC, ref)).toBe(1 - 0.25);
 
-        // Switch back to up — downvote row dies, confirm returns.
+        // Switch back to up — downvote row dies, confirm returns; only
+        // the zero-weight display marker stays in the signal table.
         await vote(voteBody(work, SRC, ref, 'up'), v.token);
-        expect(await signalRows(SRC, ref)).toHaveLength(0);
+        expect(await signalRows(SRC, ref)).toEqual([
+            { device_hash: v.hash, kind: 'upvote', weight: 0 },
+        ]);
         expect(await points(SRC, ref)).toBeCloseTo(2, 3);
 
         // Clear — slot empty again.
         await vote(voteBody(work, SRC, ref, 'clear'), v.token);
+        expect(await signalRows(SRC, ref)).toHaveLength(0);
         expect(await points(SRC, ref)).toBeCloseTo(1, 3);
         const { n: cleared } = await env.COMMENTS_DB.prepare(
             `SELECT COUNT(*) AS n FROM binding_confirms
@@ -320,7 +324,13 @@ describe('GET bindings — per-device `my` state', () => {
         const asMinter = await (await getBindings(work, minter.token)).json() as any;
         const mrow = asMinter.bindings.find((b: any) => b.provider_ref === ref);
         expect(mrow.mine).toBe(true);
-        expect(mrow.my).toEqual({ vote: 'up', reported: false, removed: false });
+        // A mint self-seeds a confirm, but that is not a user vote (SD-17).
+        expect(mrow.my).toBeNull();
+
+        await vote(voteBody(work, SRC, ref, 'up'), minter.token);
+        const afterUp = await (await getBindings(work, minter.token)).json() as any;
+        expect(afterUp.bindings.find((b: any) => b.provider_ref === ref).my)
+            .toEqual({ vote: 'up', reported: false, removed: false });
 
         const anon = await (await getBindings(work)).json() as any;
         expect(anon.bindings.find((b: any) => b.provider_ref === ref).my).toBeNull();

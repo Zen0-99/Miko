@@ -232,7 +232,9 @@ export async function handleCanonize(req: Request, env: Env): Promise<Response> 
             ));
         }
     }
-    await env.COMMENTS_DB.batch(writes);
+    // D1 rejects an empty batch — a request of only empty, unbound feeds
+    // has nothing to write.
+    if (writes.length > 0) await env.COMMENTS_DB.batch(writes);
     // Post-batch lifecycle effects — the just-queued confirm rows are
     // now visible to the ledger (SD-10), and a solidify clears pending
     // so THIS request's remerge publishes the feed into canon.

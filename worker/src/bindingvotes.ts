@@ -109,7 +109,7 @@ export async function handleVoteBinding(req: Request, env: Env): Promise<Respons
         stmts.push(env.COMMENTS_DB.prepare(
             `INSERT OR IGNORE INTO binding_reports
              (provider, external_id, miko_work_id, device_hash, weight, kind, reason, created_at)
-             VALUES (?,?,?,?,?,0,'upvote',NULL,?)`,
+             VALUES (?,?,?,?,0,'upvote',NULL,?)`,
         ).bind(body.provider, body.provider_ref, workId, id.device_hash, now()));
     }
     if (vote === 'down') {
