@@ -142,6 +142,16 @@ def resolve_device():
         if device_ok(cand):
             return cand
 
+    # LAN scan: phone moved networks or mDNS didn't advertise. Ping-sweep
+    # the local /24 to populate ARP, then probe the adb ephemeral port
+    # range on each live host.
+    found = scan_lan_for_adb()
+    if found:
+        print(f"Trying adb connect {found} ...")
+        run([ADB, "connect", found], timeout=15)
+        if device_ok(found):
+            return found
+
     print("\nNo device reachable. On the phone:")
     print("  Settings > Developer options > Wireless debugging")
     print("  (the toggle screen shows  IP:PORT , e.g. 192.168.1.139:40025)")
@@ -151,6 +161,60 @@ def resolve_device():
         if device_ok(serial):
             return serial
         print("Could not connect to that address.")
+    return None
+
+
+def scan_lan_for_adb():
+    """Find an adb endpoint on the LAN when the serial/IP has changed.
+
+    Ping-sweeps the local /24 to populate ARP, then probes the Android
+    wireless-debugging ephemeral range (30000-50000) on each live host.
+    Returns 'ip:port' of the first host that accepts a TCP connect, or
+    None. ~10-20 s worst case."""
+    import concurrent.futures
+    import socket
+
+    def local_subnet():
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            s.close()
+            return ip.rsplit(".", 1)[0]
+        except Exception:
+            return None
+
+    sub = local_subnet()
+    if sub:
+        def ping(i):
+            run(["ping", "-n", "1", "-w", "250", f"{sub}.{i}"], timeout=3)
+        with concurrent.futures.ThreadPoolExecutor(64) as ex:
+            list(ex.map(ping, range(1, 255)))
+
+    hosts = set()
+    try:
+        hosts = set(re.findall(
+            r"(\d{1,3}(?:\.\d{1,3}){3})\s",
+            run(["arp", "-a"], timeout=10).stdout,
+        ))
+    except Exception:
+        pass
+    hosts = {h for h in hosts
+             if h and not h.startswith(("224.", "239.")) and not h.endswith(".255")}
+
+    def probe(hp):
+        h, p = hp
+        try:
+            socket.create_connection((h, p), 0.12).close()
+            return f"{h}:{p}"
+        except Exception:
+            return None
+
+    for h in sorted(hosts):
+        with concurrent.futures.ThreadPoolExecutor(500) as ex:
+            for hit in ex.map(probe, ((h, p) for p in range(30000, 50000))):
+                if hit:
+                    return hit
     return None
 
 
@@ -316,7 +380,12 @@ def process_pending(pending, target=None):
     if not pending:
         return
     try:
-        import miko_render  # lazy — heavy onnxruntime import only when needed
+        import importlib
+        # MIKO_ENGINE picks the renderer module: miko_render (supertonic,
+        # default) or miko_kitten_render (Kitten-2 C++ pipeline). Both expose
+        # render(txt_path, m4a_path, title).
+        render_mod = importlib.import_module(
+            os.environ.get("MIKO_ENGINE", "miko_render"))
     except ImportError as e:
         print(f"\nMissing dependency: {e}")
         print("Install with:  pip install onnxruntime-gpu numpy")
@@ -334,7 +403,7 @@ def process_pending(pending, target=None):
             def checkpoint():
                 save_queue(pending, target - rendered if target else None)
 
-            if remote_exists(remote_m4a):
+            if remote_exists(remote_m4a) and os.environ.get("MIKO_OVERWRITE") != "1":
                 print(f"\n  skip  {name} (already rendered on device)")
                 pending.pop(0)
                 checkpoint()
@@ -356,7 +425,7 @@ def process_pending(pending, target=None):
                 continue
             local_m4a = os.path.join(OUT_DIR, base + ".m4a")
             t0 = time.time()
-            miko_render.render(local_txt, local_m4a, name)
+            render_mod.render(local_txt, local_m4a, name)
             print(f"      rendered in {(time.time() - t0) / 60:.1f} min - pushing")
             r = subprocess.run([ADB, "-s", DEVICE, "push", local_m4a, remote_m4a],
                                capture_output=True, text=True, timeout=300)
@@ -409,6 +478,49 @@ def main():
         print("\nNo device - using the cached library snapshot.")
     else:
         print("\nNo device and no cached library - nothing to do.")
+        return
+
+    # ---- non-interactive mode: --novel <title-substr> --re <name-regex>
+    #      [--dir <remote-novel-dir>] ----
+    if "--novel" in sys.argv or "--re" in sys.argv:
+        def _arg(flag):
+            i = sys.argv.index(flag)
+            return sys.argv[i + 1] if i + 1 < len(sys.argv) else None
+        if DEVICE is None:
+            print("\nAuto mode needs the device connected.")
+            return
+        needle = _arg("--novel") or ""
+        rows = query(
+            "SELECT n._id, n.title, s.name AS sname, s.lang "
+            "FROM novels n LEFT JOIN novelsources s ON s._id = n.source "
+            "WHERE n.favorite = 1 AND n.title LIKE ?", (f"%{needle}%",))
+        if len(rows) != 1:
+            print(f"--novel '{needle}' matched {len(rows)} favorites:")
+            for r in rows:
+                print("  ", r)
+            return
+        novel_id, title, sname, lang = rows[0]
+        rx = re.compile(_arg("--re") or ".*")
+        chapters = query(
+            "SELECT _id, name, scanlator FROM novelchapters "
+            "WHERE novel_id = ? ORDER BY source_order", (novel_id,))
+        queue = [(str(cid), name, scan or "")
+                 for cid, name, scan in chapters if rx.search(name)]
+        print(f"\n== {title} (auto) == {len(queue)} chapters match:")
+        for _, name, _ in queue:
+            print(f"  {name}")
+        if not queue:
+            return
+        novel_dir = _arg("--dir")
+        if not novel_dir:
+            sdir = source_dir_name(sname or "Unknown", lang)
+            DOWNLOADS = find_downloads_root(sdir)
+            if DOWNLOADS is None:
+                print("\nCould not find the downloads dir - pass --dir.")
+                return
+            novel_dir = f"{DOWNLOADS}/{sdir}/{valid_filename(title)}"
+        print(f"  device dir: {novel_dir}")
+        render_queue(queue, novel_dir)
         return
 
     # ---- resume an interrupted queue? ----
