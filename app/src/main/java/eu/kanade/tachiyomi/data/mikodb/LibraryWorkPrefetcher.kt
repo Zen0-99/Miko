@@ -175,5 +175,4 @@ class LibraryWorkPrefetcher {
             logcat { "prefetch resolve failed for '${candidate.title}': ${e.message}" }
         }
     }
-
 }

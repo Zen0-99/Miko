@@ -133,6 +133,5 @@ class ThreadIdResolver(
     private companion object {
         const val MAL_TRACKER = 1L
         const val UNRESOLVED = ""
-
     }
 }
