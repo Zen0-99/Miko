@@ -223,3 +223,152 @@ describe('works/browse — nsfw gate', () => {
         expect(await ids(res)).toEqual(['mk:mb:n1', 'mk:mb:n2']);
     });
 });
+
+describe('works/browse — cover upgrade', () => {
+    // MangaBaka seeds the x250 imgproxy thumbnail; the payload is a
+    // base64url-encoded raw images.mangabaka.dev URL (verified against
+    // prod) — serve the raw art, not the soft thumbnail.
+    const RAW = 'https://images.mangabaka.dev/1/e/a/4/a/f/f/6/cf92/4f68/95d2/5bac3b943df7';
+    const PROXIED =
+        'https://cdn.mangabaka.dev/imgproxy/plain/x250@1/' +
+        'aHR0cHM6Ly9pbWFnZXMubWFuZ2FiYWthLmRldi8xL2UvYS80L2EvZi9mLzYvY2Y5Mi80ZjY4Lzk1ZDIvNWJhYzNiOTQzZGY3';
+
+    it('imgproxy covers decode to the embedded raw image URL', async () => {
+        await seedWork({
+            id: 'mk:mb:cv1', type: 'manga', medium: 'manga',
+            title: 'Proxied', popularity: 1, cover_url: PROXIED,
+        });
+        const res = await browse('?medium=manga&sort=popularity');
+        const body = await res.json<{ works: BrowseWork[] }>();
+        expect(body.works.find((w) => w.miko_work_id === 'mk:mb:cv1')?.cover_url).toBe(RAW);
+    });
+
+    it('non-mangabaka covers pass through untouched', async () => {
+        await seedWork({
+            id: 'mk:mb:cv2', type: 'manga', medium: 'manga',
+            title: 'Direct', popularity: 1, cover_url: 'https://uploads.mangadex.org/covers/x/y.jpg',
+        });
+        const res = await browse('?medium=manga&sort=popularity');
+        const body = await res.json<{ works: BrowseWork[] }>();
+        expect(body.works.find((w) => w.miko_work_id === 'mk:mb:cv2')?.cover_url)
+            .toBe('https://uploads.mangadex.org/covers/x/y.jpg');
+    });
+
+    it('an undecodable proxy payload falls back to the stored url', async () => {
+        const junk = 'https://cdn.mangabaka.dev/imgproxy/plain/x250@1/!!!notb64!!!';
+        await seedWork({
+            id: 'mk:mb:cv3', type: 'manga', medium: 'manga',
+            title: 'Junk', popularity: 1, cover_url: junk,
+        });
+        const res = await browse('?medium=manga&sort=popularity');
+        const body = await res.json<{ works: BrowseWork[] }>();
+        expect(body.works.find((w) => w.miko_work_id === 'mk:mb:cv3')?.cover_url).toBe(junk);
+    });
+});
+
+describe('works/browse — facet filters (22-01)', () => {
+    it('genre= filters to rows carrying any listed genre', async () => {
+        await seedWork({
+            id: 'mk:mb:g1', type: 'manga', medium: 'manga', title: 'A',
+            popularity: 1, genres: '["Action","Comedy"]',
+        });
+        await seedWork({
+            id: 'mk:mb:g2', type: 'manga', medium: 'manga', title: 'B',
+            popularity: 2, genres: '["Romance"]',
+        });
+        await seedWork({
+            id: 'mk:mb:g3', type: 'manga', medium: 'manga', title: 'C',
+            popularity: 3, genres: null,
+        });
+        expect(await ids(await browse('?medium=manga&genre=Action')))
+            .toEqual(['mk:mb:g1']);
+        expect(await ids(await browse('?medium=manga&genre=Romance,Horror')))
+            .toEqual(['mk:mb:g2']);
+    });
+
+    it('exclude_genre= vetoes rows carrying any listed genre', async () => {
+        await seedWork({
+            id: 'mk:mb:x1', type: 'manga', medium: 'manga', title: 'A',
+            popularity: 1, genres: '["Action","Ecchi"]',
+        });
+        await seedWork({
+            id: 'mk:mb:x2', type: 'manga', medium: 'manga', title: 'B',
+            popularity: 2, genres: '["Action"]',
+        });
+        expect(await ids(await browse('?medium=manga&genre=Action&exclude_genre=Ecchi')))
+            .toEqual(['mk:mb:x2']);
+    });
+
+    it('year_from/year_to bound the year column; NULL years drop out', async () => {
+        await seedWork({
+            id: 'mk:mb:y1', type: 'manga', medium: 'manga', title: 'A',
+            popularity: 1, year: 2005,
+        });
+        await seedWork({
+            id: 'mk:mb:y2', type: 'manga', medium: 'manga', title: 'B',
+            popularity: 2, year: 2015,
+        });
+        await seedWork({
+            id: 'mk:mb:y3', type: 'manga', medium: 'manga', title: 'C',
+            popularity: 3, year: null,
+        });
+        expect(await ids(await browse('?medium=manga&year_from=2010')))
+            .toEqual(['mk:mb:y2']);
+        expect(await ids(await browse('?medium=manga&year_to=2010')))
+            .toEqual(['mk:mb:y1']);
+        expect(await ids(await browse('?medium=manga&year_from=2000&year_to=2020')))
+            .toEqual(['mk:mb:y1', 'mk:mb:y2']);
+    });
+
+    it('min_rating floors the rating column', async () => {
+        await seedWork({
+            id: 'mk:mb:r1', type: 'manga', medium: 'manga', title: 'A',
+            popularity: 1, rating: 91,
+        });
+        await seedWork({
+            id: 'mk:mb:r2', type: 'manga', medium: 'manga', title: 'B',
+            popularity: 2, rating: 55,
+        });
+        expect(await ids(await browse('?medium=manga&min_rating=80')))
+            .toEqual(['mk:mb:r1']);
+    });
+});
+
+describe('works/genres — vocabulary endpoint (22-01)', () => {
+    it('returns the distinct genre list for a medium', async () => {
+        await seedWork({
+            id: 'mk:mb:v1', type: 'manga', medium: 'manga', title: 'A',
+            popularity: 1, genres: '["Comedy","Action"]',
+        });
+        await seedWork({
+            id: 'mk:mb:v2', type: 'manga', medium: 'manga', title: 'B',
+            popularity: 2, genres: '["Action","Drama"]',
+        });
+        await seedWork({
+            id: 'mk:ol:v3', type: 'book', medium: 'books', title: 'C',
+            popularity: 1, genres: '["Fiction"]',
+        });
+        const res = await SELF.fetch('http://test/v1/genres?medium=manga');
+        const body = await res.json<{ genres: string[] }>();
+        expect(body.genres).toEqual(['Action', 'Comedy', 'Drama']);
+    });
+
+    it('kind= narrows the vocabulary to that slice', async () => {
+        await seedWork({
+            id: 'mk:mb:k1', type: 'manga', medium: 'manga', title: 'A',
+            popularity: 1, genres: '["Action"]',
+        });
+        await seedWork({
+            id: 'mk:mb:k2', type: 'webtoon', medium: 'manga', title: 'B',
+            popularity: 2, genres: '["Slice of Life"]',
+        });
+        const res = await SELF.fetch('http://test/v1/genres?medium=manga&kind=webtoon');
+        const body = await res.json<{ genres: string[] }>();
+        expect(body.genres).toEqual(['Slice of Life']);
+    });
+
+    it('rejects an unknown medium', async () => {
+        const res = await SELF.fetch('http://test/v1/genres?medium=bogus');
+        expect(res.status).toBe(400);
+    });
+});

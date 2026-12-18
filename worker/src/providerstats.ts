@@ -131,7 +131,8 @@ export async function recomputeProviderStats(env: Env, provider: string): Promis
  */
 export async function handleGetProviderTiers(_req: Request, env: Env): Promise<Response> {
     const { results } = await env.COMMENTS_DB.prepare(
-        `SELECT provider, dynamic_tier, tier_cap, minted_count, solidified_count
+        `SELECT provider, dynamic_tier, tier_cap, minted_count, solidified_count,
+                confirm_count
          FROM provider_stats`,
     ).all<{
         provider: string;
@@ -139,12 +140,14 @@ export async function handleGetProviderTiers(_req: Request, env: Env): Promise<R
         tier_cap: string | null;
         minted_count: number;
         solidified_count: number;
+        confirm_count: number;
     }>();
     const providers: Record<string, {
         dynamic_tier: string | null;
         tier_cap: string | null;
         minted_count: number;
         solidified_count: number;
+        confirm_count: number;
     }> = {};
     for (const r of results) {
         providers[r.provider] = {
@@ -152,6 +155,7 @@ export async function handleGetProviderTiers(_req: Request, env: Env): Promise<R
             tier_cap: r.tier_cap,
             minted_count: r.minted_count,
             solidified_count: r.solidified_count,
+            confirm_count: r.confirm_count,
         };
     }
     const res = ok({ version: RULESET.version, providers });

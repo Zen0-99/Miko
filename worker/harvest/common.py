@@ -62,8 +62,13 @@ def d1(sql: str, remote: bool = True) -> list[dict]:
     cmd = [npx, 'wrangler', 'd1', 'execute', 'miko-comments',
            '--json', '--command', sql]
     cmd.append('--remote' if remote else '--local')
+    # Our own Cloudflare API must never ride the scrape proxy — wrangler
+    # honors *PROXY env vars and dies mid-run when the tunnel drops.
+    env = {k: v for k, v in os.environ.items()
+           if 'proxy' not in k.lower()}
     out = subprocess.run(cmd, cwd=WORKER_DIR, capture_output=True, text=True,
-                         encoding='utf-8', errors='replace', timeout=300)
+                         encoding='utf-8', errors='replace', timeout=300,
+                         env=env)
     if out.returncode != 0:
         raise RuntimeError(f'd1 failed: {out.stderr.strip()[:400]}')
     payload = json.loads(out.stdout)
@@ -84,10 +89,17 @@ def get_work(work_id: str) -> dict | None:
 
 
 def top_volume_works(limit: int) -> list[dict]:
+    # final_volume is sparsely seeded (157/419k) and null on every
+    # ongoing series — filtering on it would drop OPM/AoT entirely.
+    # Rank on MangaBaka popularity (per-format, lower = bigger) and skip
+    # works that already have a boundary map — a re-harvest can only
+    # burn lane time; the refusal rule would refuse a weaker map anyway.
     return d1(
         "SELECT miko_work_id, title, year, total_chapters, final_volume "
         "FROM works_cache WHERE miko_work_id LIKE 'mk:mb:%' "
-        "AND final_volume IS NOT NULL "
+        "AND popularity IS NOT NULL "
+        "AND miko_work_id NOT IN "
+        "(SELECT DISTINCT work_id FROM work_volume_chapters) "
         f"ORDER BY popularity ASC LIMIT {int(limit)}"
     )
 
@@ -120,12 +132,17 @@ def sql_esc(s: str) -> str:
 
 # ---------------------------------------------------------------- seed push
 
+# Worker-bound calls bypass the scrape proxy — seed pushes and live-map
+# reads are our own infrastructure and must not depend on the tunnel.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def api_get(path: str, token: str | None = None) -> dict:
     headers = {'User-Agent': UA}
     if token:
         headers['Authorization'] = f'Bearer {token}'
     req = urllib.request.Request(f'{WORKER_BASE}{path}', headers=headers)
-    return json.loads(urllib.request.urlopen(req, timeout=30).read())
+    return json.loads(_DIRECT.open(req, timeout=30).read())
 
 
 def live_boundaries(work_id: str, token: str | None = None) -> tuple[dict, float | None]:
@@ -144,7 +161,7 @@ def seed_push(work_id: str, payload: dict, token: str) -> dict:
                  'Authorization': f'Bearer {token}'},
     )
     try:
-        return json.loads(urllib.request.urlopen(req, timeout=60).read())
+        return json.loads(_DIRECT.open(req, timeout=60).read())
     except urllib.error.HTTPError as e:
         return {'error': e.read().decode()[:200], 'status': e.code}
 

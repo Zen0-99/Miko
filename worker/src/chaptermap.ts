@@ -214,16 +214,23 @@ export async function handleCanonize(req: Request, env: Env): Promise<Response> 
                 pending = plan.pendingFeed ? 1 : 0;
             }
         }
-        writes.push(env.COMMENTS_DB.prepare(
-            `REPLACE INTO canonical_feeds
-             (work_id, source_key, feed_json, verified, score, received_at,
-              pending, submitter_device_hash)
-             VALUES (?,?,?,?,?,?,?,?)`,
-        ).bind(
-            workId, src, JSON.stringify(f.chapters ?? []),
-            f.verified === true ? 1 : 0, f.score ?? null, ts0,
-            pending, identity?.device_hash ?? null,
-        ));
+        // An empty chapter list is a fetch artifact (the collector's
+        // getChapterList threw → chapters=[]) — never let it REPLACE a
+        // stored feed, or one transient extension failure wipes that
+        // carrier's contribution to canon. The binding write above still
+        // runs; only the feed row is skipped.
+        if (Array.isArray(f.chapters) && f.chapters.length > 0) {
+            writes.push(env.COMMENTS_DB.prepare(
+                `REPLACE INTO canonical_feeds
+                 (work_id, source_key, feed_json, verified, score, received_at,
+                  pending, submitter_device_hash)
+                 VALUES (?,?,?,?,?,?,?,?)`,
+            ).bind(
+                workId, src, JSON.stringify(f.chapters),
+                f.verified === true ? 1 : 0, f.score ?? null, ts0,
+                pending, identity?.device_hash ?? null,
+            ));
+        }
     }
     await env.COMMENTS_DB.batch(writes);
     // Post-batch lifecycle effects — the just-queued confirm rows are
@@ -445,6 +452,25 @@ export async function remergeChapters(env: Env, workId: string): Promise<{
     }
     if (corpus.divergent.length > 0 && corpus.substantive > 1) {
         await review(env, 'chapter_feed_divergent', { work_id: workId, divergent: corpus.divergent });
+    }
+
+    // Feeds exist but ALL parsed to nothing (unnumbered titles, every
+    // chapter 'unknown'/'notice') — rewriting canon to empty would
+    // destroy a previously-working sequence. Stale canon beats no
+    // canon; the next parseable feed rewrites normally.
+    if (corpus.merged.length === 0 && feeds.length > 0) {
+        const existing = await env.COMMENTS_DB.prepare(
+            'SELECT COUNT(*) AS n FROM canonical_chapters WHERE work_id = ?',
+        ).bind(workId).first<{ n: number }>();
+        if ((existing?.n ?? 0) > 0) {
+            return {
+                count: existing!.n,
+                verified: 0,
+                skipped: corpus.skipped,
+                conflicts: corpus.conflicts,
+                divergent: corpus.divergent,
+            };
+        }
     }
 
     const ts = now();

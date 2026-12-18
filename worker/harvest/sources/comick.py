@@ -13,10 +13,18 @@ pagination. A flagged IP kills the run.
 from __future__ import annotations
 
 import json
+import os
 import time
 import urllib.parse
 
 from common import title_sim
+
+# Bulk runs route through gluetun's HTTP proxy (crawler stack,
+# localhost:8888) — the headed browser must egress the same Nord IP the
+# urllib lanes use, or a ComicK rate-flag lands on the real address.
+_PROXY = (os.environ.get('HARVEST_PROXY')
+          or os.environ.get('HTTPS_PROXY')
+          or os.environ.get('https_proxy'))
 
 API = 'https://api.comick.dev'
 SITE = 'https://comick.dev'
@@ -33,7 +41,8 @@ def _browser(ctx: dict):
         return _SHARED['page']
     from patchright.sync_api import sync_playwright
     pw = sync_playwright().start()
-    browser = pw.chromium.launch(channel='chrome', headless=False)
+    proxy = {'server': _PROXY} if _PROXY else None
+    browser = pw.chromium.launch(channel='chrome', headless=False, proxy=proxy)
     page = browser.new_page()
     page.goto(SITE, wait_until='domcontentloaded', timeout=60_000)
     time.sleep(2.5)  # CF clearance settles on the landing navigation

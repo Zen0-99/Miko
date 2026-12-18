@@ -81,7 +81,7 @@ export function wordToNumber(tokens: string[]): { value: number; consumed: numbe
 
 const RE_KIND: Array<[RegExp, ChapterKind]> = [
     [/\b(prologue|foreword|preface)\b/, 'prologue'],
-    [/\bepilogue\b/, 'epilogue'],
+    [/\b(epilogue|epl)\b/, 'epilogue'],
     [/\bafterword\b/, 'afterword'],
     [/\b(omake|extra|extras|bonus|special|oneshot|one[ -]shot|side[ -]stor(?:y|ies)|interlude|intermission|appendix|gaiden|omitted|spin[ -]off)\b/, 'extra'],
     [/\b(notice|announcement|news|hiatus)\b/, 'notice'],
@@ -91,6 +91,16 @@ const RE_VOLUME = /\bvol(?:ume)?s?\.?\s*(\d+(?:\.\d+)?)/;
 const RE_VOLUME_V = /\bv(\d+)\b/;
 const RE_CHAPTER = /\b(?:chapter|chap|ch|episode|ep|no)\.?\s*([0-9]+(?:\.[0-9]+)?[a-z]?|[a-z]+(?:[ -][a-z]+)*)/;
 const RE_CHAPTER_HASH = /#\s*(\d+(?:\.\d+)?)/;
+// Web-novel compound coordinate: "CH.Book 7 14" / "Book 2 ex5" — the
+// book ordinal folds into `number` as N*BOOK_SCALE + sub so a single
+// double keeps per-book identity and cross-book ordering. `exN` is the
+// book's own extra/interlude index.
+const RE_BOOK = /\bbook\s*([0-9]+)(?:\s+ex\s*([0-9]+))?/;
+const BOOK_SCALE = 10000.0;
+const SUB_EXTRAS = 5000.0;
+const SUB_NOTICE = 9995.0;
+const SUB_AFTERWORD = 9997.0;
+const SUB_EPILOGUE = 9999.0;
 const RE_COMPACT = /\bv(\d+)\s*c(\d+(?:\.\d+)?)\b/;
 const RE_NUMERIC_TOKEN = /^([0-9]+)(?:\.([0-9]+))?([a-z])?$/;
 const RE_BARE = /^\s*\d+(?:\.\d+)?\s*$/;
@@ -111,8 +121,22 @@ export function parseChapter(raw: string): ParsedChapter {
         }
     }
 
-    const compact = RE_COMPACT.exec(text);
-    const vol = RE_VOLUME.exec(text) ?? (compact ? null : RE_VOLUME_V.exec(text));
+    // "Book N" is consumed up-front and blanked so the chapter token
+    // regexes only see the sub-chapter coordinate ("CH.Book 7 14" →
+    // book 7 + chapter 14). Without this, RE_CHAPTER captures the
+    // literal word "book" and the name collapses to number=null.
+    let bookCoord: number | null = null;
+    let bookExtraIdx: number | null = null;
+    const bm = RE_BOOK.exec(text);
+    let coordText = text;
+    if (bm) {
+        bookCoord = parseFloat(bm[1]);
+        bookExtraIdx = bm[2] !== undefined ? parseFloat(bm[2]) : null;
+        coordText = text.slice(0, bm.index) + ' '.repeat(bm[0].length) + text.slice(bm.index + bm[0].length);
+    }
+
+    const compact = RE_COMPACT.exec(coordText);
+    const vol = RE_VOLUME.exec(coordText) ?? (compact ? null : RE_VOLUME_V.exec(coordText));
     if (vol) volume = parseFloat(vol[1]);
     if (compact) {
         volume = parseFloat(compact[1]);
@@ -120,7 +144,7 @@ export function parseChapter(raw: string): ParsedChapter {
     }
 
     if (number === null) {
-        const m = RE_CHAPTER.exec(text) ?? RE_CHAPTER_HASH.exec(text);
+        const m = RE_CHAPTER.exec(coordText) ?? RE_CHAPTER_HASH.exec(coordText);
         if (m) {
             const tok = m[1];
             const num = RE_NUMERIC_TOKEN.exec(tok);
@@ -135,7 +159,7 @@ export function parseChapter(raw: string): ParsedChapter {
     }
 
     // Explicit part marker.
-    const pm = RE_PART.exec(text);
+    const pm = RE_PART.exec(coordText);
     if (pm) {
         part = pm[1] ? parseInt(pm[1], 10) : romanToInt(pm[2]);
     }
@@ -156,8 +180,30 @@ export function parseChapter(raw: string): ParsedChapter {
     // Non-chapter kinds still get a lone trailing/standalone number so
     // "Extra 2" / "Side Story 3" merge across sources.
     if (number === null && kind !== 'chapter' && kind !== 'notice') {
-        const loose = RE_LOOSE_INT.exec(text);
+        const loose = RE_LOOSE_INT.exec(coordText);
         if (loose) number = parseInt(loose[1], 10);
+    }
+
+    if (bookCoord !== null) {
+        // Sub-coordinate spaces inside a book: mains [0,4999], extras
+        // [5000,9899] — `CH.Book 7 ex5` must not share `chapter_number`
+        // with `CH.Book 7 5` (threshold marks / next-unread picks would
+        // ambiguate) — and end-matter pins to the tail.
+        let sub: number;
+        if (kind === 'epilogue') {
+            sub = SUB_EPILOGUE + (number ?? 0);
+        } else if (kind === 'afterword') {
+            sub = SUB_AFTERWORD + (number ?? 0);
+        } else if (kind === 'notice') {
+            sub = SUB_NOTICE + (number ?? 0);
+        } else {
+            const extra = bookExtraIdx !== null || kind === 'extra';
+            const idx = bookExtraIdx ?? number ?? 0;
+            sub = extra ? SUB_EXTRAS + idx : idx;
+        }
+        number = bookCoord * BOOK_SCALE + sub;
+        if (bookExtraIdx !== null && kind === 'chapter') kind = 'extra';
+        if (volume === null) volume = bookCoord;
     }
 
     if (number === null && kind === 'chapter') kind = 'unknown';

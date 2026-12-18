@@ -306,16 +306,20 @@ export async function handleCanonizeEpisodes(req: Request, env: Env): Promise<Re
                 pending = plan.pendingFeed ? 1 : 0;
             }
         }
-        writes.push(env.COMMENTS_DB.prepare(
-            `REPLACE INTO canonical_feeds
-             (work_id, source_key, feed_json, verified, score, received_at,
-              pending, submitter_device_hash)
-             VALUES (?,?,?,?,?,?,?,?)`,
-        ).bind(
-            workId, src, JSON.stringify(f.episodes ?? []),
-            f.verified === true ? 1 : 0, f.score ?? null, ts0,
-            pending, identity?.device_hash ?? null,
-        ));
+        // Empty episode list = fetch artifact — never REPLACE a stored
+        // feed with it (mirrors the chaptermap guard).
+        if (Array.isArray(f.episodes) && f.episodes.length > 0) {
+            writes.push(env.COMMENTS_DB.prepare(
+                `REPLACE INTO canonical_feeds
+                 (work_id, source_key, feed_json, verified, score, received_at,
+                  pending, submitter_device_hash)
+                 VALUES (?,?,?,?,?,?,?,?)`,
+            ).bind(
+                workId, src, JSON.stringify(f.episodes),
+                f.verified === true ? 1 : 0, f.score ?? null, ts0,
+                pending, identity?.device_hash ?? null,
+            ));
+        }
     }
     await env.COMMENTS_DB.batch(writes);
     // Post-batch lifecycle effects — the just-queued confirm rows are
@@ -615,6 +619,23 @@ export async function remergeEpisodes(env: Env, workId: string): Promise<{
             divergent: corpus.substantive > 1 ? corpus.divergent : [],
             conflicts: corpus.conflicts,
         });
+    }
+
+    // Feeds exist but ALL parsed to nothing — rewriting canon to empty
+    // destroys a working sequence (mirrors remergeChapters' guard).
+    if (corpus.merged.length === 0 && feeds.length > 0) {
+        const existing = await env.COMMENTS_DB.prepare(
+            'SELECT COUNT(*) AS n FROM canonical_episodes WHERE work_id = ?',
+        ).bind(workId).first<{ n: number }>();
+        if ((existing?.n ?? 0) > 0) {
+            return {
+                count: existing!.n,
+                verified: 0,
+                skipped: corpus.skipped,
+                conflicts: corpus.conflicts.length,
+                divergent: corpus.divergent,
+            };
+        }
     }
 
     const ts = now();

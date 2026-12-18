@@ -1,5 +1,5 @@
 import type { Env } from './env';
-import { err, ok } from './util';
+import { err, ok, upgradeCoverUrl } from './util';
 
 // Phase 15 catalog browse — ranked slices of works_cache for the app's
 // Discovery tab. Same carrier vocab as resolve.ts (canonical only, no
@@ -32,6 +32,22 @@ const WEBTOON_FORMAT_KINDS = new Set(['manhwa', 'manhua', 'webtoon', 'oel', 'oth
 // Generous cap — the full kind vocab is ~12, so this only guards
 // against pathological query strings hitting the bind limit.
 const MAX_KINDS = 50;
+
+/** csv query param → trimmed non-empty segments. */
+function csvParam(url: URL, name: string): string[] {
+    return (url.searchParams.get(name) ?? '')
+        .split(',')
+        .map((k) => k.trim())
+        .filter(Boolean);
+}
+
+/** int query param → number, or null when absent/unparseable. */
+function intParam(url: URL, name: string): number | null {
+    const raw = url.searchParams.get(name);
+    if (raw == null || raw === '') return null;
+    const n = Math.floor(Number(raw));
+    return Number.isFinite(n) ? n : null;
+}
 
 // works_cache.genres is a JSON array string ('["Action","Romance"]') —
 // pass it through as a parsed array; malformed rows yield [].
@@ -67,17 +83,24 @@ export async function handleBrowse(url: URL, env: Env): Promise<Response> {
     if (!orderBy) return err(400, 'bad_sort');
 
     // Empty/absent kind → every kind under the carrier.
-    const kinds = (url.searchParams.get('kind') ?? '')
-        .split(',')
-        .map((k) => k.trim())
-        .filter(Boolean)
-        .slice(0, MAX_KINDS);
+    const kinds = csvParam(url, 'kind').slice(0, MAX_KINDS);
 
     const page = Math.max(1, Math.floor(Number(url.searchParams.get('page'))) || 1);
     const limit = Math.min(
         MAX_LIMIT,
         Math.max(1, Math.floor(Number(url.searchParams.get('limit'))) || DEFAULT_LIMIT),
     );
+
+    // Facet filters (22-01): genres match ANY of the csv against the
+    // row's JSON array; exclude_genre vetoes. year bounds + min_rating
+    // compare against the scalar columns; NULL columns never satisfy a
+    // filter (an unknown year isn't "any year").
+    const genres = csvParam(url, 'genre').slice(0, MAX_KINDS);
+    const excludeGenres = csvParam(url, 'exclude_genre').slice(0, MAX_KINDS);
+    const yearFrom = intParam(url, 'year_from');
+    const yearTo = intParam(url, 'year_to');
+    const minRating = Number(url.searchParams.get('min_rating'));
+    const hasMinRating = Number.isFinite(minRating) && url.searchParams.has('min_rating');
 
     // NSFW rows are excluded unless the caller opts in — Discovery is a
     // ranked surface, so adult rows must be seeked out via the app's
@@ -93,6 +116,30 @@ export async function handleBrowse(url: URL, env: Env): Promise<Response> {
     if (kinds.length) {
         where += ` AND type IN (${kinds.map(() => '?').join(',')})`;
         binds.push(...kinds);
+    }
+    if (genres.length) {
+        where += ` AND EXISTS (
+            SELECT 1 FROM json_each(works_cache.genres) je
+            WHERE je.value IN (${genres.map(() => '?').join(',')}))`;
+        binds.push(...genres);
+    }
+    if (excludeGenres.length) {
+        where += ` AND NOT EXISTS (
+            SELECT 1 FROM json_each(works_cache.genres) je
+            WHERE je.value IN (${excludeGenres.map(() => '?').join(',')}))`;
+        binds.push(...excludeGenres);
+    }
+    if (yearFrom != null) {
+        where += ' AND year >= ?';
+        binds.push(yearFrom);
+    }
+    if (yearTo != null) {
+        where += ' AND year <= ?';
+        binds.push(yearTo);
+    }
+    if (hasMinRating) {
+        where += ' AND rating >= ?';
+        binds.push(minRating);
     }
 
     // The webtoon_popular chart only orders slices that can contain
@@ -129,7 +176,7 @@ export async function handleBrowse(url: URL, env: Env): Promise<Response> {
         kind: r.type,
         title: r.title,
         author: r.author,
-        cover_url: r.cover_url,
+        cover_url: upgradeCoverUrl(r.cover_url),
         rating: r.rating,
         popularity: r.popularity,
         year: r.year,
@@ -137,6 +184,35 @@ export async function handleBrowse(url: URL, env: Env): Promise<Response> {
         genres: parseGenres(r.genres),
     }));
     return ok({ works, page, has_more: results.length > limit });
+}
+
+/**
+ * Genre vocabulary for the filter sheet — the distinct tag list a
+ * medium actually carries, so the app renders real options rather than
+ * a hardcoded taxonomy. `kind` narrows to a pill's slice the same way
+ * browse does; absent = the whole medium.
+ */
+export async function handleGenres(url: URL, env: Env): Promise<Response> {
+    const medium = url.searchParams.get('medium') ?? '';
+    if (!MEDIUMS.has(medium)) return err(400, 'bad_medium');
+    const kinds = csvParam(url, 'kind').slice(0, MAX_KINDS);
+
+    const binds: string[] = [medium];
+    // `type` is qualified — the json_each table-valued join exposes a
+    // `type` column of its own (json type of the array element).
+    let where = 'medium = ? AND works_cache.genres IS NOT NULL AND nsfw = 0' +
+        ' AND works_cache.miko_work_id NOT IN (SELECT dead_id FROM work_merges)';
+    if (kinds.length) {
+        where += ` AND works_cache.type IN (${kinds.map(() => '?').join(',')})`;
+        binds.push(...kinds);
+    }
+    const { results } = await env.COMMENTS_DB.prepare(
+        `SELECT DISTINCT je.value AS g
+         FROM works_cache, json_each(works_cache.genres) je
+         WHERE ${where}
+         ORDER BY g`,
+    ).bind(...binds).all<{ g: string }>();
+    return ok({ genres: results.map((r) => r.g) });
 }
 
 interface HydrateRow {
@@ -200,8 +276,10 @@ export async function handleHydrate(url: URL, env: Env): Promise<Response> {
     const works = results.map((r) => ({
         miko_work_id: r.miko_work_id,
         author: r.author,
-        cover_url: r.cover_url ??
-            (r.normalized_title ? siblingCover.get(r.normalized_title) ?? null : null),
+        cover_url: upgradeCoverUrl(
+            r.cover_url ??
+                (r.normalized_title ? siblingCover.get(r.normalized_title) ?? null : null),
+        ),
         year: r.year,
         total_chapters: r.total_chapters,
         rating: r.rating,

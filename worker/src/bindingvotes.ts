@@ -22,6 +22,12 @@ import { err, now, ok } from './util';
  * XOR nothing. Switching deletes the opposite signal so the pair can
  * never coexist; 'clear' empties the slot entirely.
  *
+ * The 'up' slot ALSO stamps a zero-weight kind='upvote' marker row in
+ * binding_reports: the confirm ledger alone cannot distinguish "the
+ * user pressed up" from "the user's mint/serve self-seeded a confirm",
+ * so the marker is what `my.vote` reads back (SD-17). Weight 0 keeps
+ * it inert in signalWeight/reportWeight sums.
+ *
  * POST /v1/bindings/remove records the stackable kind='remove' signal
  * (−remove_weight) — the local half of "remove" (the carrier_exclusions
  * row that hides the provider on this entry) is client-side and never
@@ -82,10 +88,15 @@ export async function handleVoteBinding(req: Request, env: Env): Promise<Respons
         ).bind(body.provider, body.provider_ref, id.device_hash));
     }
     if (vote !== 'up') {
-        // 'down' and 'clear' both vacate the up slot.
+        // 'down' and 'clear' both vacate the up slot — the ledger
+        // confirm row AND its display marker.
         stmts.push(env.COMMENTS_DB.prepare(
             `DELETE FROM binding_confirms
              WHERE provider = ? AND external_id = ? AND device_hash = ?`,
+        ).bind(body.provider, body.provider_ref, id.device_hash));
+        stmts.push(env.COMMENTS_DB.prepare(
+            `DELETE FROM binding_reports
+             WHERE provider = ? AND external_id = ? AND device_hash = ? AND kind = 'upvote'`,
         ).bind(body.provider, body.provider_ref, id.device_hash));
     }
     if (vote === 'up') {
@@ -93,6 +104,12 @@ export async function handleVoteBinding(req: Request, env: Env): Promise<Respons
             `INSERT OR IGNORE INTO binding_confirms
              (provider, external_id, miko_work_id, device_hash, created_at)
              VALUES (?,?,?,?,?)`,
+        ).bind(body.provider, body.provider_ref, workId, id.device_hash, now()));
+        // Display marker — what `my.vote` reads (see file header).
+        stmts.push(env.COMMENTS_DB.prepare(
+            `INSERT OR IGNORE INTO binding_reports
+             (provider, external_id, miko_work_id, device_hash, weight, kind, reason, created_at)
+             VALUES (?,?,?,?,?,0,'upvote',NULL,?)`,
         ).bind(body.provider, body.provider_ref, workId, id.device_hash, now()));
     }
     if (vote === 'down') {

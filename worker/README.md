@@ -112,7 +112,7 @@ Up/down share one mutually-exclusive slot — the handler deletes the
 opposite signal, so a device can never hold both. Report and remove
 **stack** on the vote slot: per-device maximum influence is −1.5 vs
 +1 for an upvote (owner-locked 1/1.5). Report `kind` values
-(`wrong_work`/`dead_feed`/`low_quality`/`other`) are stored in the
+(`wrong_work`/`dead_feed`/`missing_chapter`/`low_quality`/`other`) are stored in the
 `reason` column — ledger `kind` stays `'report'` so the kind-scoped PK
 (`provider, external_id, device_hash, kind`, migration 0016) still
 dedupes one report per device. Only `kind='report'` weight counts

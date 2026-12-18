@@ -29,9 +29,13 @@ services:
       OPENVPN_PASSWORD: ${NORD_SERVICE_PASS}
       # Pick a region pool; recreate to rotate exits.
       SERVER_REGIONS: Netherlands
-      # UDP:1194 stopped handshaking 2026-09-30 — TCP:443 is the fallback.
-      OPENVPN_PROTOCOL: tcp
-      HEALTH_TARGET_ADDRESS: github.com:443
+      # Root cause of the 2026-09-30 "handshake" failures: the image's
+      # baked-in server list held dead IPs (TCP resets / UDP silence).
+      # UDP works fine against live servers; the daily updater refreshes
+      # the list so stale IPs can't recur.
+      OPENVPN_PROTOCOL: udp
+      UPDATER_PERIOD: 24h
+      HEALTH_TARGET_ADDRESSES: github.com:443
       # HTTP proxy for host-side runners (novel crawler) — same Nord egress.
       HTTPPROXY: "on"
     ports:

@@ -17,7 +17,7 @@ import type { CinemetaMeta } from './cinemeta';
 import { liveWorkId } from './bindings';
 import { findHsEntry, hsYear, loadCatalog } from './hentaistream';
 import { normalize } from './normalize';
-import { err, now, ok } from './util';
+import { err, now, ok, upgradeCoverUrl } from './util';
 
 // Keep in sync with WorkIdResolver.allowedTypes + WorkIdentityApi
 // ResolveRequest/WorkDto in the app (miko_work_id snake_case JSON).
@@ -104,7 +104,7 @@ function toDto(row: WorkRow, externalIds: Record<string, string>) {
         total_chapters: row.total_chapters,
         author: row.author,
         provider_links: row.provider_links,
-        cover_url: row.cover_url ?? null,
+        cover_url: upgradeCoverUrl(row.cover_url ?? null),
         external_ids: externalIds,
     };
 }

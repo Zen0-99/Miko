@@ -38,7 +38,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * but never count toward `report_quarantine_weight`. 'unbind' is the
  * zero-weight audit kind reserved for the unbind path.
  */
-export const REPORT_REASONS = new Set(['report', 'wrong_work', 'dead_feed', 'low_quality', 'other']);
+export const REPORT_REASONS = new Set(
+    ['report', 'wrong_work', 'dead_feed', 'missing_chapter', 'low_quality', 'other'],
+);
 
 interface Ledger {
     /** Raw distinct-device confirm COUNT — the solidify floor. */

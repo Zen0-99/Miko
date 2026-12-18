@@ -172,6 +172,12 @@ export async function handleUnbindBinding(req: Request, env: Env): Promise<Respo
     await env.COMMENTS_DB.prepare(
         'DELETE FROM binding_confirms WHERE provider = ? AND external_id = ?',
     ).bind(body.provider, body.provider_ref).run();
+    // The binding row is gone — every device's 'upvote' display marker
+    // for it goes too (a re-mint starts the vote slot clean).
+    await env.COMMENTS_DB.prepare(
+        `DELETE FROM binding_reports
+         WHERE provider = ? AND external_id = ? AND kind = 'upvote'`,
+    ).bind(body.provider, body.provider_ref).run();
 
     // Feed cleanup (SD-13): the caller's own submitted feed goes only
     // when no binding remains to back it — a feed row submitted by a

@@ -52,32 +52,24 @@ export async function handleGetBindings(
 
     // Per-device signal state (20-05): the picker's vote/report/remove
     // toggles render from `my` without a second call. Unauthenticated
-    // callers get my:null — no identity, no state.
+    // callers get my:null — no identity, no state. The 'up' slot reads
+    // the kind='upvote' MARKER, not binding_confirms — mints and serve
+    // refreshes self-seed the confirm ledger, so a raw confirms read
+    // shows every bound provider as user-upvoted (SD-17).
     const myByRef = new Map<string, { vote: string | null; reported: boolean; removed: boolean }>();
     if (me != null) {
-        const [votes, signals] = await Promise.all([
-            env.COMMENTS_DB.prepare(
-                `SELECT provider, external_id FROM binding_confirms
-                 WHERE miko_work_id = ? AND device_hash = ?`,
-            ).bind(workId, me.device_hash).all<{ provider: string; external_id: string }>(),
-            env.COMMENTS_DB.prepare(
-                `SELECT provider, external_id, kind FROM binding_reports
-                 WHERE miko_work_id = ? AND device_hash = ?`,
-            ).bind(workId, me.device_hash).all<{
-                provider: string; external_id: string; kind: string;
-            }>(),
-        ]);
+        const signals = await env.COMMENTS_DB.prepare(
+            `SELECT provider, external_id, kind FROM binding_reports
+             WHERE miko_work_id = ? AND device_hash = ?`,
+        ).bind(workId, me.device_hash).all<{
+            provider: string; external_id: string; kind: string;
+        }>();
         const key = (p: string, r: string) => `${p}${r}`;
-        for (const v of votes.results) {
-            const m = myByRef.get(key(v.provider, v.external_id)) ??
-                { vote: null, reported: false, removed: false };
-            m.vote = 'up';
-            myByRef.set(key(v.provider, v.external_id), m);
-        }
         for (const s of signals.results) {
             const m = myByRef.get(key(s.provider, s.external_id)) ??
                 { vote: null, reported: false, removed: false };
-            if (s.kind === 'downvote') m.vote = 'down';
+            if (s.kind === 'upvote') m.vote = 'up';
+            else if (s.kind === 'downvote') m.vote = 'down';
             else if (s.kind === 'report') m.reported = true;
             else if (s.kind === 'remove') m.removed = true;
             myByRef.set(key(s.provider, s.external_id), m);
