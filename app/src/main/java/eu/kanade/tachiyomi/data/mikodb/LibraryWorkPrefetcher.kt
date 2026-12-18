@@ -115,7 +115,7 @@ class LibraryWorkPrefetcher {
                     url = novel.url,
                     author = novel.author,
                     isbn = WorkIdResolver.isbnFromGenre(novel.genre),
-                    isBook = novel.source == ANNAS_ARCHIVE_SOURCE_ID,
+                    isBook = BookSources.isBookSource(novel.source),
                     // 22-06 (B): audio favorites resolve/stamp their own
                     // kind='audiobook' works here — the Editions block
                     // reads those rows. Novels rows carry viewer flags
@@ -176,7 +176,4 @@ class LibraryWorkPrefetcher {
         }
     }
 
-    private companion object {
-        const val ANNAS_ARCHIVE_SOURCE_ID = 6400L
-    }
 }

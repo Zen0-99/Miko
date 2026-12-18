@@ -627,7 +627,7 @@ class NovelSourceAdapter(private val source: Any) : NovelHttpSource() {
      */
     private fun isJunkGenre(tag: String): Boolean {
         val t = tag.trim().lowercase()
-        return t in JUNK_GENRE_TAGS || YEAR_REGEX.matches(t)
+        return t in JUNK_GENRE_TAGS || YEAR_REGEX.matches(t) || t.startsWith("isbn:")
     }
 
     private fun mapStatus(statusObj: Any?): Int {

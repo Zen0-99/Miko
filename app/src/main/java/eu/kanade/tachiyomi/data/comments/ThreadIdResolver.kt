@@ -1,6 +1,7 @@
 package eu.kanade.tachiyomi.data.comments
 
 import eu.kanade.domain.ui.model.Carrier
+import eu.kanade.tachiyomi.data.mikodb.BookSources
 import eu.kanade.tachiyomi.data.mikodb.MikoDbManager
 import eu.kanade.tachiyomi.data.mikodb.WorkIdResolver
 import eu.kanade.tachiyomi.data.track.TrackerManager
@@ -52,7 +53,7 @@ class ThreadIdResolver(
                 url = novel.url,
                 author = novel.author,
                 isbn = WorkIdResolver.isbnFromGenre(novel.genre),
-                isBook = novel.source == ANNAS_ARCHIVE_SOURCE_ID,
+                isBook = BookSources.isBookSource(novel.source),
                 // 22-06 (B): audio entries get their own kind='audiobook'
                 // work — comment threads fork per audio/text edition.
                 isAudiobook = novel.isAudiobook,
@@ -133,7 +134,5 @@ class ThreadIdResolver(
         const val MAL_TRACKER = 1L
         const val UNRESOLVED = ""
 
-        /** Anna's Archive (MikoNovelSources) — published-book source. */
-        const val ANNAS_ARCHIVE_SOURCE_ID = 6400L
     }
 }
