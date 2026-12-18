@@ -94,7 +94,7 @@ class LibrarySubtypeResolver(
             // The audiobook flag is a local bit — it wins first, no
             // works_cache wait. Anna's Archive/OpenLibrary rows are
             // published books even before a canonical work resolves.
-            val resolved = novel.source == ANNAS_ARCHIVE_SOURCE_ID
+            val resolved = BookSources.isBookSource(novel.source)
             val kind = novelKind(novel)
             val subtype = when {
                 novel.isAudiobook -> LibrarySubtype.AUDIOBOOK
@@ -170,7 +170,4 @@ class LibrarySubtypeResolver(
         )?.kind
     }
 
-    private companion object {
-        const val ANNAS_ARCHIVE_SOURCE_ID = 6400L
-    }
 }

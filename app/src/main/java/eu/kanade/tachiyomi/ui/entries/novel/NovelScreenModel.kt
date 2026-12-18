@@ -543,11 +543,11 @@ class NovelScreenModel(
             // stub source.
             val isCanonical = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.isCanonicalUrl(novel.url)
             val needRefreshInfo = !novel.initialized && !isCanonical
-            // For book sources (Anna's Archive), don't auto-fetch chapters when
+            // For book sources (Anna's Archive, Library Genesis), don't auto-fetch chapters when
             // empty — the user must manually press "Download book" to trigger
             // the EPUB download + splitting, since it's a heavy operation.
             val source = sourceDeferred.await()
-            val isBookSource = source.id == 6400L
+            val isBookSource = eu.kanade.tachiyomi.data.mikodb.BookSources.isBookSource(source.id)
             val needRefreshChapter = chapters.isEmpty() && !isBookSource && !isCanonical
 
             flagsDeferred.await()
@@ -1886,7 +1886,7 @@ class NovelScreenModel(
      * Resolve the carrier entry a canonical book maps to. A minted
      * binding wins ([WorkCarriers.Carrier.providerRef] is the carrier's
      * internal entry url); otherwise the finder's live search IS the
-     * resolution — Anna's Archive is the only book carrier, so the
+     * resolution — book carriers are listed in BookSources, so the
      * first FOUND feed supplies the download url and feeds the entry's
      * description/genre/cover (books come through AA, not OpenLibrary).
      */
@@ -3063,13 +3063,14 @@ class NovelScreenModel(
                 get() = chapters.isNotEmpty() && chapters.all { it.chapter.read }
 
             /**
-             * True if this source provides whole books (e.g. Anna's Archive).
+             * True if this source provides whole books (e.g. Anna's Archive,
+             * Library Genesis).
              * Book sources have a different UX: a "Download book" button replaces
              * the chapter list when empty, per-chapter download indicators are
              * hidden, and a "Delete book" action replaces the download dropdown.
              */
             val isBookSource: Boolean
-                get() = source.id == 6400L || isBookWork
+                get() = eu.kanade.tachiyomi.data.mikodb.BookSources.isBookSource(source.id) || isBookWork
 
             private fun List<NovelChapterList.Item>.applyFilters(novel: Novel): Sequence<NovelChapterList.Item> {
                 val unreadFilter = novel.unreadFilter
