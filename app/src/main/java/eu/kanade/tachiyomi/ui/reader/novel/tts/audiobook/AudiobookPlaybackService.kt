@@ -105,7 +105,8 @@ class AudiobookPlaybackService : MediaLibraryService() {
             .build()
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            // true = the player handles audio focus
+            .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(REWIND_MS)
             .setSeekForwardIncrementMs(FORWARD_MS)

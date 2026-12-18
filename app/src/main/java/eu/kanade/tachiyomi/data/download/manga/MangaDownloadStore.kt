@@ -4,7 +4,8 @@ import android.content.Context
 import androidx.core.content.edit
 import eu.kanade.tachiyomi.data.download.manga.model.MangaDownload
 import eu.kanade.tachiyomi.source.online.HttpSource
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -14,6 +15,7 @@ import tachiyomi.domain.items.chapter.interactor.GetChapter
 import tachiyomi.domain.source.manga.service.MangaSourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * This class is used to persist active downloads across application restarts.
@@ -88,30 +90,32 @@ class MangaDownloadStore(
     }
 
     /**
-     * Returns the list of downloads to restore. It should be called in a background thread.
+     * Returns the saved downloads in queue order. Downloads whose source isn't
+     * available stay saved, so they return once its extension does.
      */
-    fun restore(): List<MangaDownload> {
-        val objs = preferences.all
-            .mapNotNull { it.value as? String }
-            .mapNotNull { deserialize(it) }
-            .sortedBy { it.order }
+    suspend fun restore(): List<MangaDownload> {
+        val saved = preferences.all
+            .mapNotNull { (key, value) -> (value as? String)?.let(::deserialize)?.let { key to it } }
+            .sortedBy { (_, obj) -> obj.order }
+        if (saved.isEmpty()) return emptyList()
+        // Keep numbering after what is already saved
+        counter = saved.last().second.order + 1
 
-        val downloads = mutableListOf<MangaDownload>()
-        if (objs.isNotEmpty()) {
-            val cachedManga = mutableMapOf<Long, Manga?>()
-            for ((mangaId, chapterId) in objs) {
-                val manga = cachedManga.getOrPut(mangaId) {
-                    runBlocking { getManga.await(mangaId) }
-                } ?: continue
-                val source = sourceManager.get(manga.source) as? HttpSource ?: continue
-                val chapter = runBlocking { getChapter.await(chapterId) } ?: continue
-                downloads.add(MangaDownload(source, manga, chapter))
+        // Right after a cold start no extension has been loaded yet
+        withTimeoutOrNull(SOURCES_TIMEOUT) { sourceManager.isInitialized.first { it } }
+
+        val cachedManga = mutableMapOf<Long, Manga?>()
+        return saved.mapNotNull { (key, obj) ->
+            val manga = cachedManga.getOrPut(obj.mangaId) { getManga.await(obj.mangaId) }
+            val chapter = getChapter.await(obj.chapterId)
+            if (manga == null || chapter == null) {
+                preferences.edit { remove(key) }
+                return@mapNotNull null
             }
+            val source = sourceManager.get(obj.sourceId ?: manga.source) as? HttpSource
+                ?: return@mapNotNull null
+            MangaDownload(source, manga, obj.chapterUrl?.let { chapter.copy(url = it) } ?: chapter)
         }
-
-        // Clear the store, downloads will be added again immediately.
-        clear()
-        return downloads
     }
 
     /**
@@ -120,7 +124,14 @@ class MangaDownloadStore(
      * @param download the download to serialize.
      */
     private fun serialize(download: MangaDownload): String {
-        val obj = DownloadObject(download.manga.id, download.chapter.id, counter++)
+        val obj = DownloadObject(
+            mangaId = download.manga.id,
+            chapterId = download.chapter.id,
+            order = counter++,
+            sourceId = download.source.id,
+            // Served by another source than the entry's: the url differs from the row's
+            chapterUrl = download.chapter.url.takeIf { download.source.id != download.manga.source },
+        )
         return json.encodeToString(obj)
     }
 
@@ -144,6 +155,17 @@ class MangaDownloadStore(
  * @param mangaId the id of the manga.
  * @param chapterId the id of the chapter.
  * @param order the order of the download in the queue.
+ * @param sourceId the source to download from — a canonical manga has none of
+ *   its own. Null in queues saved by older versions.
+ * @param chapterUrl the chapter's url on that source, when it isn't the manga's own.
  */
 @Serializable
-private data class DownloadObject(val mangaId: Long, val chapterId: Long, val order: Int)
+private data class DownloadObject(
+    val mangaId: Long,
+    val chapterId: Long,
+    val order: Int,
+    val sourceId: Long? = null,
+    val chapterUrl: String? = null,
+)
+
+private val SOURCES_TIMEOUT = 60.seconds

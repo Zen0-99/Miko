@@ -4,6 +4,7 @@ import android.view.MenuItem
 import cafe.adriel.voyager.core.model.ScreenModel
 import cafe.adriel.voyager.core.model.screenModelScope
 import eu.kanade.tachiyomi.R
+import eu.kanade.tachiyomi.data.download.mergeQueueOrder
 import eu.kanade.tachiyomi.data.download.shows.ShowsDownloadManager
 import eu.kanade.tachiyomi.data.download.shows.model.ShowsDownload
 import eu.kanade.tachiyomi.databinding.DownloadListBinding
@@ -96,12 +97,10 @@ class ShowsDownloadQueueScreenModel(
                         cancel(listOf(item.download))
                     }
                     R.id.cancel_series -> {
-                        val allAnimeDownloadsForSeries = adapter?.currentItems
-                            ?.filterIsInstance<ShowsDownloadItem>()
-                            ?.filter { item.download.anime.id == it.download.anime.id }
-                            ?.map(ShowsDownloadItem::download)
-                        if (!allAnimeDownloadsForSeries.isNullOrEmpty()) {
-                            cancel(allAnimeDownloadsForSeries)
+                        val allDownloadsForSeries = downloadManager.queueState.value
+                            .filter { item.download.anime.id == it.anime.id }
+                        if (allDownloadsForSeries.isNotEmpty()) {
+                            cancel(allDownloadsForSeries)
                         }
                     }
                 }
@@ -152,7 +151,10 @@ class ShowsDownloadQueueScreenModel(
     }
 
     fun reorder(downloads: List<ShowsDownload>) {
-        downloadManager.reorderQueue(downloads)
+        // The list may be filtered: apply its order without dropping the rest.
+        downloadManager.reorderQueue(
+            mergeQueueOrder(downloadManager.queueState.value, downloads) { it.episode.id },
+        )
     }
 
     fun cancel(downloads: List<ShowsDownload>) {

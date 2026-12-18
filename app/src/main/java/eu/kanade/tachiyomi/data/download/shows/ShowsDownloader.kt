@@ -17,6 +17,8 @@ import eu.kanade.tachiyomi.animesource.UnmeteredSource
 import eu.kanade.tachiyomi.animesource.model.Track
 import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
+import eu.kanade.tachiyomi.data.download.downloadBlockedReason
+import eu.kanade.tachiyomi.data.download.renameOrThrow
 import eu.kanade.tachiyomi.data.download.shows.model.ShowsDownload
 import eu.kanade.tachiyomi.data.library.shows.ShowsLibraryUpdateNotifier
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
@@ -28,21 +30,25 @@ import eu.kanade.tachiyomi.util.storage.toFFmpegString
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
@@ -70,6 +76,7 @@ import uy.kohesive.injekt.api.get
 import uy.kohesive.injekt.injectLazy
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * This class is the one in charge of downloading episodes.
@@ -111,9 +118,15 @@ class ShowsDownloader(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
-     * Job object for download queue management
+     * Job object for download queue management, null while nothing runs
      */
-    private var downloaderJob: Job? = null
+    private val downloaderJob = MutableStateFlow<Job?>(null)
+
+    /**
+     * The worker the downloader currently runs for, see [run].
+     */
+    @Volatile
+    private var runner: Any? = null
 
     /**
      * Preference for user's choice of external downloader
@@ -124,13 +137,28 @@ class ShowsDownloader(
      * Whether the downloader is running.
      */
     val isRunning: Boolean
-        get() = downloaderJob?.isActive ?: false
+        get() = downloaderJob.value?.isActive ?: false
+
+    /**
+     * Whether the user paused the downloads. Stays set until they are started
+     * again, so adding to a paused queue doesn't restart it.
+     */
+    @Volatile
+    var isPaused: Boolean = false
+        private set
+
+    /** Loads the queue saved by the previous app run. */
+    private val restored: Job = scope.launch {
+        addAllToQueue(store.restore())
+    }
 
     init {
-        scope.launch {
-            val episodes = async { store.restore() }
-            addAllToQueue(episodes.await())
-        }
+        // The network choice is part of the worker's constraints, so a worker
+        // that is running or waiting has to be replaced when it changes.
+        preferences.downloadOnlyOverWifi().changes()
+            .drop(1)
+            .onEach { if (ShowsDownloadJob.isActive(context)) ShowsDownloadJob.start(context) }
+            .launchIn(scope)
     }
 
     /**
@@ -147,28 +175,51 @@ class ShowsDownloader(
         val pending = queueState.value.filter { it.status != ShowsDownload.State.DOWNLOADED }
         pending.forEach { if (it.status != ShowsDownload.State.QUEUE) it.status = ShowsDownload.State.QUEUE }
 
+        isPaused = false
+
         launchDownloaderJob()
 
         return pending.isNotEmpty()
     }
 
     /**
+     * Runs the queue for a worker and returns once nothing is left to do or the
+     * user paused it. When the worker is cancelled — the network went away —
+     * unfinished downloads go back to waiting, and continue when the worker is
+     * started again.
+     */
+    suspend fun run() {
+        restored.join()
+        val token = Any()
+        runner = token
+        start()
+        try {
+            // Queue edits stop and restart the loop, so only a lasting stop counts.
+            downloaderJob.debounce(1.seconds).first { it == null }
+        } catch (e: CancellationException) {
+            // A replacement worker may already have taken over.
+            if (runner === token && isRunning) {
+                interrupt()
+                context.downloadBlockedReason(preferences.downloadOnlyOverWifi().get())
+                    ?.let { notifier.onWarning(it) }
+            }
+            throw e
+        }
+    }
+
+    /**
      * Stops the downloader.
      */
-    fun stop(reason: String? = null) {
+    fun stop() {
         cancelDownloaderJob()
         queueState.value
             .filter { it.status == ShowsDownload.State.DOWNLOADING }
             .forEach { it.status = ShowsDownload.State.ERROR }
 
-        if (reason != null) {
-            notifier.onWarning(reason)
-            return
-        }
-
-        if (queueState.value.isNotEmpty()) {
+        if (isPaused && queueState.value.isNotEmpty()) {
             notifier.onPaused()
         } else {
+            isPaused = false
             notifier.onComplete()
         }
 
@@ -176,9 +227,17 @@ class ShowsDownloader(
     }
 
     /**
-     * Pauses the downloader
+     * Pauses the downloader on the user's request.
      */
     fun pause() {
+        interrupt()
+        isPaused = true
+    }
+
+    /**
+     * Halts the running downloads and puts them back in the queue.
+     */
+    fun interrupt() {
         cancelDownloaderJob()
         queueState.value
             .filter { it.status == ShowsDownload.State.DOWNLOADING }
@@ -192,16 +251,19 @@ class ShowsDownloader(
         cancelDownloaderJob()
 
         internalClearQueue()
+        // Also drops saved downloads whose source is currently missing.
+        store.clear()
         notifier.dismissProgress()
     }
 
     /**
      * Prepares the jobs to start downloading.
      */
+    @Synchronized
     private fun launchDownloaderJob() {
         if (isRunning) return
 
-        downloaderJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val activeDownloadsFlow = queueState.transformLatest { queue ->
                 while (true) {
                     val activeDownloads = queue.asSequence()
@@ -244,6 +306,10 @@ class ShowsDownloader(
                 }
             }
         }
+        // Published before it runs, so a loop that ends at once is seen as ended
+        downloaderJob.value = job
+        job.invokeOnCompletion { downloaderJob.compareAndSet(job, null) }
+        job.start()
     }
 
     /**
@@ -261,6 +327,7 @@ class ShowsDownloader(
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             logcat(LogPriority.ERROR, e)
+            download.status = ShowsDownload.State.ERROR
             notifier.onError(e.message)
             stop()
         }
@@ -269,9 +336,10 @@ class ShowsDownloader(
     /**
      * Destroys the downloader subscriptions.
      */
+    @Synchronized
     private fun cancelDownloaderJob() {
-        downloaderJob?.cancel()
-        downloaderJob = null
+        downloaderJob.value?.cancel()
+        downloaderJob.value = null
     }
 
     /**
@@ -291,7 +359,6 @@ class ShowsDownloader(
         if (episodes.isEmpty()) return
 
         val source = sourceManager.get(anime.source) as? AnimeHttpSource ?: return
-        val wasEmpty = queueState.value.isEmpty()
 
         val episodesToQueue = episodes.asSequence()
             // Filter out those already downloaded.
@@ -308,7 +375,7 @@ class ShowsDownloader(
             addAllToQueue(episodesToQueue)
 
             // Start downloader if needed
-            if (autoStart && wasEmpty) {
+            if (autoStart && !isPaused && !isRunning) {
                 val queuedDownloads =
                     queueState.value.count { it: ShowsDownload -> it.source !is UnmeteredSource }
                 val maxDownloadsFromSource = queueState.value
@@ -330,6 +397,8 @@ class ShowsDownloader(
                         ),
                     )
                 }
+                context.downloadBlockedReason(preferences.downloadOnlyOverWifi().get())
+                    ?.let { notifier.onWarning(it) }
                 ShowsDownloadJob.start(context)
             }
         }
@@ -383,7 +452,7 @@ class ShowsDownloader(
 
             val filename = DiskUtil.buildValidFilename("${download.anime.title} - ${download.episode.name}")
             tmpDir.findFile("${filename}_tmp.mkv")?.delete()
-            tmpDir.renameTo(episodeDirname)
+            tmpDir.renameOrThrow(episodeDirname)
 
             // The files are in place — the download is complete.
             // Bookkeeping failures must not downgrade it to ERROR.
@@ -869,12 +938,15 @@ class ShowsDownloader(
     }
 
     private fun addAllToQueue(downloads: List<ShowsDownload>) {
-        _queueState.update {
-            downloads.forEach { download ->
+        _queueState.update { queue ->
+            // The saved queue may still be loading while new items are added
+            val queued = queue.mapTo(mutableSetOf()) { it.episode.id }
+            val added = downloads.filter { queued.add(it.episode.id) }
+            added.forEach { download ->
                 download.status = ShowsDownload.State.QUEUE
             }
-            store.addAll(downloads)
-            it + downloads
+            store.addAll(added)
+            queue + added
         }
     }
 
@@ -921,14 +993,12 @@ class ShowsDownloader(
                     download.status = ShowsDownload.State.NOT_DOWNLOADED
                 }
             }
-            store.clear()
+            store.removeAll(it)
             emptyList()
         }
     }
 
     fun updateQueue(downloads: List<ShowsDownload>) {
-        if (queueState == downloads) return
-
         if (downloads.isEmpty()) {
             clearQueue()
             stop()
@@ -937,7 +1007,7 @@ class ShowsDownloader(
 
         val wasRunning = isRunning
 
-        pause()
+        interrupt()
         internalClearQueue()
         addAllToQueue(downloads)
 

@@ -2,6 +2,10 @@ package eu.kanade.tachiyomi.data.download.novel
 
 import android.content.Context
 import eu.kanade.tachiyomi.data.download.novel.model.NovelDownload
+import eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
+import eu.kanade.tachiyomi.data.mikodb.CanonicalChapterRouter
+import eu.kanade.tachiyomi.data.mikodb.WorkCarriers
+import eu.kanade.tachiyomi.data.mikodb.WorkIdResolver
 import eu.kanade.tachiyomi.novelsource.NovelSource
 import eu.kanade.tachiyomi.ui.reader.novel.tts.render.ChapterAudioRenderManager
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +19,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import logcat.LogPriority
 import tachiyomi.core.common.util.lang.launchIO
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.collection.novel.interactor.GetNovelCollections
@@ -37,7 +42,7 @@ class NovelDownloadManager(
     private val downloadPreferences: DownloadPreferences = Injekt.get(),
 ) {
 
-    private val workCarriers: eu.kanade.tachiyomi.data.mikodb.WorkCarriers by injectLazy()
+    private val workCarriers: WorkCarriers by injectLazy()
 
     private val downloader = NovelDownloader(context, provider, cache)
 
@@ -53,8 +58,7 @@ class NovelDownloadManager(
     val queueState
         get() = downloader.queueState
 
-    fun downloaderStart() = downloader.start()
-    fun downloaderStop(reason: String? = null) = downloader.stop(reason)
+    suspend fun runDownloader() = downloader.run()
 
     val isDownloaderRunning
         get() = NovelDownloadJob.isRunningFlow(context)
@@ -62,11 +66,7 @@ class NovelDownloadManager(
     fun startDownloads() {
         if (downloader.isRunning) return
 
-        if (NovelDownloadJob.isRunning(context)) {
-            downloader.start()
-        } else {
-            NovelDownloadJob.start(context)
-        }
+        NovelDownloadJob.start(context)
     }
 
     fun pauseDownloads() {
@@ -120,12 +120,8 @@ class NovelDownloadManager(
         chapterScanlator: String?,
         novel: Novel,
     ): NovelSource? {
-        val workId = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
-            .workIdFromNovelUrl(novel.url) ?: return null
-        val carrierIds = runCatching {
-            workCarriers.forWork(workId, eu.kanade.tachiyomi.data.mikodb.WorkIdResolver.MEDIUM_BOOKS)
-                .carriers
-        }.getOrNull()?.flatMap { it.sourceIds }.orEmpty()
+        if (!CanonicalCatalog.isCanonicalUrl(novel.url)) return null
+        val carrierIds = carrierSourceIds(novel)
         val carrierSources = carrierIds.mapNotNull { sourceManager.get(it) }
         val fallbackSources = (sourceManager.getOnlineSources() + sourceManager.getCatalogueSources())
             .filter { src -> carrierSources.none { it.id == src.id } }
@@ -136,26 +132,10 @@ class NovelDownloadManager(
         }
     }
 
-    /**
-     * Downloaded check for canon chapter rows: bound/carrier source ids
-     * first, then every source dir — a `mk:` mint with no carrier matrix
-     * still resolves the on-disk file by name.
-     */
-    fun isCanonChapterDownloaded(
-        chapterName: String,
-        chapterScanlator: String?,
-        novelTitle: String,
-        sourceIds: List<Long>,
-    ): Boolean {
-        return sourceIds.any {
-            cache.isChapterDownloaded(chapterName, chapterScanlator, novelTitle, it, false)
-        } || cache.isChapterDownloadedAnySource(chapterName, chapterScanlator, novelTitle)
-    }
-
     /** Serving source for a `carrier:{id}:{url}` chapter row, when the
      *  recorded carrier is still installed. */
     fun carrierDownloadSource(chapterUrl: String): NovelSource? =
-        eu.kanade.tachiyomi.data.mikodb.CanonicalChapterRouter
+        CanonicalChapterRouter
             .carrierSourceId(chapterUrl)
             ?.let { sourceManager.get(it) }
 
@@ -165,7 +145,7 @@ class NovelDownloadManager(
             addAll(0, downloads)
             reorderQueue(this)
         }
-        if (!NovelDownloadJob.isRunning(context)) startDownloads()
+        startDownloads()
     }
 
     fun isChapterDownloaded(
@@ -189,17 +169,7 @@ class NovelDownloadManager(
     }
 
     fun getDownloadCount(novel: Novel): Int {
-        val count = cache.getDownloadCount(novel)
-        // Canon rows live under the stub source (id 0) — their files sit
-        // in whichever carrier dir downloaded them, so fall back to a
-        // name-keyed scan across all source dirs.
-        return if (count > 0 ||
-            !eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.isCanonicalUrl(novel.url)
-        ) {
-            count
-        } else {
-            cache.getDownloadCountAnySource(novel.title)
-        }
+        return cache.getDownloadCount(novel)
     }
 
     fun getDownloadSize(): Long {
@@ -233,25 +203,10 @@ class NovelDownloadManager(
 
         removeFromDownloadQueue(filteredChapters)
 
-        // Canon rows download under whichever carrier served them —
-        // scan every bound carrier's dir, not just the entry's own
-        // (stub) source dir.
-        val sourcesToScan = if (
-            eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
-                .workIdFromNovelUrl(novel.url) != null
-        ) {
-            // Carrier-tagged rows carry their serving source on the
-            // url — include them so an unbound carrier's dirs still
-            // get cleaned.
-            (carrierSources(novel) + filteredChapters.mapNotNull { carrierDownloadSource(it.url) })
-                .distinct()
-                .ifEmpty { listOf(source) }
-        } else {
-            listOf(source)
-        }
-        sourcesToScan.forEach { src ->
+        downloadSources(novel, source, filteredChapters).forEach { src ->
             val (novelDir, chapterDirs) = provider.findChapterDirs(filteredChapters, novel, src)
             chapterDirs.forEach { it.delete() }
+            cache.removeChapters(filteredChapters, novel, src.id)
 
             // Rendered-audio cascade (05-02, D-18): cancel any queued/running
             // render FIRST so the engine can't resurrect the .m4a after it
@@ -268,45 +223,61 @@ class NovelDownloadManager(
                 ?.delete()
 
             if (novelDir?.listFiles()?.isEmpty() == true) {
-                deleteNovel(novel, src, removeQueued = false)
+                deleteNovelDir(novel, src)
             }
         }
-        cache.removeChapters(filteredChapters, novel)
         filteredChapters
     }
 
-    /** Installed sources behind this work's bound carriers — where canon
-     *  chapter downloads physically live. */
-    private suspend fun carrierSources(novel: Novel): List<NovelSource> {
-        val workId = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
-            .workIdFromNovelUrl(novel.url) ?: return emptyList()
-        val sourceIds = runCatching {
-            workCarriers.forWork(workId, eu.kanade.tachiyomi.data.mikodb.WorkIdResolver.MEDIUM_BOOKS)
-                .carriers
-        }.getOrNull()?.flatMap { it.sourceIds }.orEmpty()
-        return sourceIds.mapNotNull { sourceManager.get(it) }
+    /**
+     * Sources whose folders can hold this entry's downloads. A canonical
+     * entry's own source id has no folder: its chapters sit with the sources
+     * that served them — the work's carriers, plus any folder already on disk
+     * (also from a source that is no longer bound or installed).
+     */
+    private suspend fun downloadSources(
+        novel: Novel,
+        source: NovelSource,
+        chapters: List<NovelChapter> = emptyList(),
+    ): List<NovelSource> {
+        if (!CanonicalCatalog.isCanonicalUrl(novel.url)) return listOf(source)
+        val ids = carrierSourceIds(novel) +
+            chapters.mapNotNull { CanonicalChapterRouter.carrierSourceId(it.url) } +
+            cache.sourceIdsWith(novel.title)
+        return ids.distinct().map { sourceManager.getOrStub(it) }
     }
 
-    fun deleteNovel(novel: Novel, source: NovelSource, removeQueued: Boolean = true) {
-        launchIO {
-            if (removeQueued) {
-                downloader.removeFromQueue(novel)
-            }
-            provider.findNovelDir(novel.title, source)?.delete()
-            cache.removeNovel(novel)
+    /** Source ids behind this work's bound carriers. */
+    private suspend fun carrierSourceIds(novel: Novel): List<Long> {
+        val workId = CanonicalCatalog.workIdFromNovelUrl(novel.url) ?: return emptyList()
+        return runCatching {
+            workCarriers.forWork(workId, WorkIdResolver.MEDIUM_BOOKS).carriers
+        }.getOrNull()?.flatMap { it.sourceIds }.orEmpty()
+    }
 
-            val sourceDir = provider.findSourceDir(source)
-            if (sourceDir?.listFiles()?.isEmpty() == true) {
-                sourceDir.delete()
-                cache.removeSource(source)
-            }
+    fun deleteNovel(novel: Novel, source: NovelSource) {
+        launchIO {
+            downloader.removeFromQueue(novel)
+            downloadSources(novel, source).forEach { deleteNovelDir(novel, it) }
+        }
+    }
+
+    private suspend fun deleteNovelDir(novel: Novel, source: NovelSource) {
+        provider.findNovelDir(novel.title, source)?.delete()
+        cache.removeNovel(novel, source.id)
+
+        // Delete source directory if empty
+        val sourceDir = provider.findSourceDir(source)
+        if (sourceDir?.listFiles()?.isEmpty() == true) {
+            sourceDir.delete()
+            cache.removeSource(source)
         }
     }
 
     private fun removeFromDownloadQueue(chapters: List<NovelChapter>) {
         val wasRunning = downloader.isRunning
         if (wasRunning) {
-            downloader.pause()
+            downloader.interrupt()
         }
 
         downloader.removeFromQueue(chapters)
@@ -328,7 +299,7 @@ class NovelDownloadManager(
         launchIO {
             val pendingChapters = pendingDeleter.getPendingChapters()
             for ((novel, chapters) in pendingChapters) {
-                val source = sourceManager.get(novel.source) ?: continue
+                val source = sourceManager.getOrStub(novel.source)
                 deleteChapters(chapters, novel, source)
             }
         }
@@ -351,33 +322,36 @@ class NovelDownloadManager(
         oldChapter: NovelChapter,
         newChapter: NovelChapter,
     ) {
-        val oldNames = provider.getValidChapterDirNames(oldChapter.name, oldChapter.scanlator)
-        val novelDir = provider.getNovelDir(novel.title, source)
+        val newName = provider.getChapterDirName(newChapter.name, newChapter.scanlator)
+        downloadSources(novel, source, listOf(oldChapter)).forEach { src ->
+            // Rename the rendered `.m4a` alongside the chapter file so the audio
+            // stays keyed to the chapter's new name (05-02, D-18). Runs before
+            // the checks below — rendered audio can outlive a deleted or
+            // partially-present chapter file.
+            // Never replaces another chapter's file, here or below.
+            val newAudioName = provider.getAudioFileName(newChapter.name, newChapter.scanlator)
+            provider.findAudioFile(
+                oldChapter.name,
+                oldChapter.scanlator,
+                novel.title,
+                src,
+            )?.takeIf { provider.findAudioDir(novel.title, src)?.findFile(newAudioName) == null }
+                ?.renameTo(newAudioName)
 
-        // Rename the rendered `.m4a` alongside the chapter dir so the audio
-        // stays keyed to the chapter's new name (05-02, D-18). Runs before the
-        // early-return guards below — rendered audio can outlive a deleted or
-        // partially-present chapter dir.
-        provider.findAudioFile(
-            oldChapter.name,
-            oldChapter.scanlator,
-            novel.title,
-            source,
-        )?.renameTo(
-            provider.getAudioFileName(newChapter.name, newChapter.scanlator),
-        )
+            val novelDir = provider.findNovelDir(novel.title, src) ?: return@forEach
+            val oldDownload = provider.getValidChapterDirNames(oldChapter.name, oldChapter.scanlator)
+                .firstNotNullOfOrNull { novelDir.findFile(it) }
+                ?: return@forEach
 
-        val oldDownload = oldNames.asSequence()
-            .mapNotNull { novelDir.findFile(it) }
-            .firstOrNull() ?: return
+            if (oldDownload.name == newName) return@forEach
+            if (novelDir.findFile(newName) != null) return@forEach
 
-        var newName = provider.getChapterDirName(newChapter.name, newChapter.scanlator)
-
-        if (oldDownload.name == newName) return
-
-        if (oldDownload.renameTo(newName)) {
-            cache.removeChapter(oldChapter, novel)
-            cache.addChapter(newName, novelDir, novel)
+            if (oldDownload.renameTo(newName)) {
+                cache.removeChapter(oldChapter, novel, src.id)
+                cache.addChapter(newName, novelDir, novel, src.id)
+            } else {
+                logcat(LogPriority.ERROR) { "Could not rename downloaded chapter: ${oldDownload.name}" }
+            }
         }
     }
 

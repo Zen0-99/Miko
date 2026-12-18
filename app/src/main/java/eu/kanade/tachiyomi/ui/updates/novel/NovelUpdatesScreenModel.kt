@@ -198,7 +198,6 @@ class NovelUpdatesScreenModel(
             for (updates in groupedUpdates) {
                 val novelId = updates.first().update.novelId
                 val novel = getNovel.await(novelId) ?: continue
-                sourceManager.get(novel.source) ?: continue
                 val chapters = updates.mapNotNull { getChapter.await(it.update.chapterId) }
                 downloadManager.downloadChapters(novel, chapters)
             }
@@ -216,7 +215,7 @@ class NovelUpdatesScreenModel(
                 .entries
                 .forEach { (novelId, updates) ->
                     val novel = getNovel.await(novelId) ?: return@forEach
-                    val source = sourceManager.get(novel.source) ?: return@forEach
+                    val source = sourceManager.getOrStub(novel.source)
                     val chapters = updates.mapNotNull { getChapter.await(it.update.chapterId) }
                     downloadManager.deleteChapters(chapters, novel, source)
                 }

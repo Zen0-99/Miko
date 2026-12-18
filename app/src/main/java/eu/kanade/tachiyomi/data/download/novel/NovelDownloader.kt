@@ -1,23 +1,33 @@
 package eu.kanade.tachiyomi.data.download.novel
 
 import android.content.Context
+import eu.kanade.tachiyomi.data.download.downloadBlockedReason
 import eu.kanade.tachiyomi.data.download.novel.model.NovelDownload
+import eu.kanade.tachiyomi.data.download.renameOrThrow
+import eu.kanade.tachiyomi.data.download.retryDownload
 import eu.kanade.tachiyomi.novelsource.model.SNovelChapter
 import eu.kanade.tachiyomi.util.storage.DiskUtil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import logcat.LogPriority
@@ -33,6 +43,7 @@ import tachiyomi.domain.source.novel.service.NovelSourceManager
 import tachiyomi.i18n.MR
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.time.Duration.Companion.seconds
 
 class NovelDownloader(
     private val context: Context,
@@ -52,19 +63,37 @@ class NovelDownloader(
     private val notifier by lazy { NovelDownloadNotifier(context) }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var downloaderJob: Job? = null
+
+    /** The running download loop, null while nothing runs. */
+    private val downloaderJob = MutableStateFlow<Job?>(null)
+
+    /** The worker the downloader currently runs for, see [run]. */
+    @Volatile
+    private var runner: Any? = null
 
     val isRunning: Boolean
-        get() = downloaderJob?.isActive ?: false
+        get() = downloaderJob.value?.isActive ?: false
 
+    /**
+     * Whether the user paused the downloads. Stays set until they are started
+     * again, so adding to a paused queue doesn't restart it.
+     */
     @Volatile
     var isPaused: Boolean = false
+        private set
+
+    /** Loads the queue saved by the previous app run. */
+    private val restored: Job = scope.launch {
+        addAllToQueue(store.restore())
+    }
 
     init {
-        launchIO {
-            val chapters = async { store.restore() }
-            addAllToQueue(chapters.await())
-        }
+        // The network choice is part of the worker's constraints, so a worker
+        // that is running or waiting has to be replaced when it changes.
+        downloadPreferences.downloadOnlyOverWifi().changes()
+            .drop(1)
+            .onEach { if (NovelDownloadJob.isActive(context)) NovelDownloadJob.start(context) }
+            .launchIn(scope)
     }
 
     fun start(): Boolean {
@@ -82,46 +111,85 @@ class NovelDownloader(
         return pending.isNotEmpty()
     }
 
-    fun stop(reason: String? = null) {
+    /**
+     * Runs the queue for a worker and returns once nothing is left to do or the
+     * user paused it. When the worker is cancelled — the network went away —
+     * unfinished downloads go back to waiting, and continue when the worker is
+     * started again.
+     */
+    suspend fun run() {
+        restored.join()
+        val token = Any()
+        runner = token
+        start()
+        try {
+            // Queue edits stop and restart the loop, so only a lasting stop counts.
+            downloaderJob.debounce(1.seconds).first { it == null }
+        } catch (e: CancellationException) {
+            // A replacement worker may already have taken over.
+            if (runner === token && isRunning) {
+                interrupt()
+                context.downloadBlockedReason(downloadPreferences.downloadOnlyOverWifi().get())
+                    ?.let { notifier.onWarning(it) }
+            }
+            throw e
+        }
+    }
+
+    /**
+     * Stops the downloader.
+     */
+    fun stop() {
         cancelDownloaderJob()
         queueState.value
             .filter { it.status == NovelDownload.State.DOWNLOADING }
             .forEach { it.status = NovelDownload.State.ERROR }
 
-        if (reason != null) {
-            notifier.onWarning(reason)
-            return
-        }
-
         if (isPaused && queueState.value.isNotEmpty()) {
             notifier.onPaused()
         } else {
+            isPaused = false
             notifier.onComplete()
         }
-
-        isPaused = false
 
         NovelDownloadJob.stop(context)
     }
 
+    /**
+     * Pauses the downloader on the user's request.
+     */
     fun pause() {
+        interrupt()
+        isPaused = true
+    }
+
+    /**
+     * Halts the running downloads and puts them back in the queue.
+     */
+    fun interrupt() {
         cancelDownloaderJob()
         queueState.value
             .filter { it.status == NovelDownload.State.DOWNLOADING }
             .forEach { it.status = NovelDownload.State.QUEUE }
-        isPaused = true
     }
 
+    /**
+     * Removes everything from the queue.
+     */
     fun clearQueue() {
         cancelDownloaderJob()
+
         internalClearQueue()
+        // Also drops saved downloads whose source is currently missing.
+        store.clear()
         notifier.dismissProgress()
     }
 
+    @Synchronized
     private fun launchDownloaderJob() {
         if (isRunning) return
 
-        downloaderJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val activeDownloadsFlow = queueState.transformLatest { queue ->
                 while (true) {
                     val activeDownloads = queue.asSequence()
@@ -140,6 +208,8 @@ class NovelDownloader(
                         }.filter { it }
                     activeDownloadsErroredFlow.first()
                 }
+
+                if (areAllDownloadsFinished()) stop()
             }.distinctUntilChanged()
 
             supervisorScope {
@@ -159,6 +229,10 @@ class NovelDownloader(
                 }
             }
         }
+        // Published before it runs, so a loop that ends at once is seen as ended
+        downloaderJob.value = job
+        job.invokeOnCompletion { downloaderJob.compareAndSet(job, null) }
+        job.start()
     }
 
     private fun CoroutineScope.launchDownloadJob(download: NovelDownload) = launchIO {
@@ -171,20 +245,19 @@ class NovelDownloader(
             if (download.status == NovelDownload.State.DOWNLOADED) {
                 removeFromQueue(download)
             }
-            if (areAllDownloadsFinished()) {
-                stop()
-            }
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             logcat(LogPriority.ERROR, e)
+            download.status = NovelDownload.State.ERROR
             notifier.onError(e.message)
             stop()
         }
     }
 
+    @Synchronized
     private fun cancelDownloaderJob() {
-        downloaderJob?.cancel()
-        downloaderJob = null
+        downloaderJob.value?.cancel()
+        downloaderJob.value = null
     }
 
     suspend fun queueChapters(
@@ -198,7 +271,6 @@ class NovelDownloader(
         // Canon chapters carry source id 0 (the local stub) — each one
         // routes to a carrier source via the chapter router instead.
         val source = sourceManager.get(novel.source) as? eu.kanade.tachiyomi.novelsource.NovelCatalogueSource
-        val wasEmpty = queueState.value.isEmpty()
         // (No asSequence — resolveDownload suspends, which Sequence
         //  lambdas can't.)
         val unrouted = mutableListOf<NovelChapter>()
@@ -220,7 +292,9 @@ class NovelDownloader(
         if (chaptersToQueue.isNotEmpty()) {
             addAllToQueue(chaptersToQueue)
 
-            if (autoStart && wasEmpty) {
+            if (autoStart && !isPaused && !isRunning) {
+                context.downloadBlockedReason(downloadPreferences.downloadOnlyOverWifi().get())
+                    ?.let { notifier.onWarning(it) }
                 NovelDownloadJob.start(context)
             }
         }
@@ -320,11 +394,10 @@ class NovelDownloader(
             download.status = NovelDownload.State.DOWNLOADING
 
             val chapterText = withIOContext {
-                download.source.getChapterText(download.chapter.toSNovelChapter())
-            }
-
-            if (chapterText.isBlank()) {
-                throw Exception("Chapter text is empty")
+                retryDownload {
+                    download.source.getChapterText(download.chapter.toSNovelChapter())
+                        .ifBlank { throw Exception("Chapter text is empty") }
+                }
             }
 
             download.text = chapterText
@@ -335,19 +408,21 @@ class NovelDownloader(
 
             val finalFile = novelDir.findFile(chapterDirname)
             finalFile?.delete()
-            tmpFile.renameTo(chapterDirname)
+            tmpFile.renameOrThrow(chapterDirname)
 
             // The file is in place — the download is complete. Bookkeeping
             // failures must not downgrade it to ERROR.
             download.status = NovelDownload.State.DOWNLOADED
             try {
-                cache.addChapter(chapterDirname, novelDir, download.novel)
+                cache.addChapter(chapterDirname, novelDir, download.novel, download.source.id)
                 DiskUtil.createNoMediaFile(novelDir, context)
             } catch (e: Throwable) {
                 logcat(LogPriority.ERROR, e)
             }
         } catch (error: Throwable) {
-            if (error is CancellationException) throw error
+            // A source's own timeout is a CancellationException as well; only a
+            // real cancellation may leave without a result.
+            currentCoroutineContext().ensureActive()
             logcat(LogPriority.ERROR, error)
             download.status = NovelDownload.State.ERROR
             notifier.onError(error.message, download.chapter.name, download.novel.title, download.novel.id)
@@ -362,44 +437,67 @@ class NovelDownloader(
         }
     }
 
-    fun removeFromQueue(chapters: List<NovelChapter>) {
-        val downloads = queueState.value.filter { it.chapter.id in chapters.map { c -> c.id } }
-        _queueState.value = queueState.value - downloads.toSet()
-        store.removeAll(downloads)
-    }
-
-    fun removeFromQueue(chapter: NovelChapter) {
-        removeFromQueue(listOf(chapter))
-    }
-
-    fun removeFromQueue(novel: Novel) {
-        val downloads = queueState.value.filter { it.novel.id == novel.id }
-        _queueState.value = queueState.value - downloads.toSet()
-        store.removeAll(downloads)
+    private fun addAllToQueue(downloads: List<NovelDownload>) {
+        _queueState.update { queue ->
+            val queued = queue.mapTo(mutableSetOf()) { it.chapter.id }
+            val added = downloads.filter { queued.add(it.chapter.id) }
+            // Set status to QUEUE immediately so the UI shows the spinner
+            // for all queued chapters, not just the one actively downloading.
+            added.forEach { it.status = NovelDownload.State.QUEUE }
+            store.addAll(added)
+            queue + added
+        }
     }
 
     private fun removeFromQueue(download: NovelDownload) {
-        _queueState.value = queueState.value - download
-        store.remove(download)
+        removeFromQueueIf { it === download }
     }
 
-    fun updateQueue(downloads: List<NovelDownload>) {
-        _queueState.value = downloads
-        store.clear()
-        store.addAll(downloads)
+    fun removeFromQueue(chapters: List<NovelChapter>) {
+        val chapterIds = chapters.mapTo(mutableSetOf()) { it.id }
+        removeFromQueueIf { it.chapter.id in chapterIds }
     }
 
-    private fun addAllToQueue(downloads: List<NovelDownload>) {
-        // Set status to QUEUE immediately so the UI shows the spinner
-        // for all queued chapters, not just the one actively downloading.
-        downloads.forEach { it.status = NovelDownload.State.QUEUE }
-        _queueState.value = queueState.value + downloads
-        store.addAll(downloads)
+    fun removeFromQueue(novel: Novel) {
+        removeFromQueueIf { it.novel.id == novel.id }
+    }
+
+    private inline fun removeFromQueueIf(predicate: (NovelDownload) -> Boolean) {
+        _queueState.update { queue ->
+            val (removed, kept) = queue.partition { predicate(it) }
+            store.removeAll(removed)
+            removed.forEach(::resetStatus)
+            kept
+        }
     }
 
     private fun internalClearQueue() {
-        _queueState.value = emptyList()
-        store.clear()
+        removeFromQueueIf { true }
+    }
+
+    /** Lets rows still showing a removed download go back to "not downloaded". */
+    private fun resetStatus(download: NovelDownload) {
+        if (download.status == NovelDownload.State.DOWNLOADING || download.status == NovelDownload.State.QUEUE) {
+            download.status = NovelDownload.State.NOT_DOWNLOADED
+        }
+    }
+
+    fun updateQueue(downloads: List<NovelDownload>) {
+        if (downloads.isEmpty()) {
+            clearQueue()
+            stop()
+            return
+        }
+
+        val wasRunning = isRunning
+
+        interrupt()
+        internalClearQueue()
+        addAllToQueue(downloads)
+
+        if (wasRunning) {
+            start()
+        }
     }
 
     private fun areAllDownloadsFinished(): Boolean {

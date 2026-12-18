@@ -56,6 +56,22 @@ data class MangaDownloadHeaderItem(
         return result
     }
 
+    /**
+     * This source's downloads matching [query] by source, title or chapter name,
+     * or null when there are none.
+     */
+    fun filter(query: String): MangaDownloadHeaderItem? {
+        if (name.contains(query, ignoreCase = true)) return this
+        val matches = subItems.filter {
+            it.download.manga.title.contains(query, ignoreCase = true) ||
+                it.download.chapter.name.contains(query, ignoreCase = true)
+        }
+        if (matches.isEmpty()) return null
+        return MangaDownloadHeaderItem(id, name, matches.size).apply {
+            addSubItems(0, matches.map { MangaDownloadItem(it.download, this) })
+        }
+    }
+
     init {
         isHidden = false
         isExpanded = true

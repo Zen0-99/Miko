@@ -4,7 +4,8 @@ import android.content.Context
 import androidx.core.content.edit
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.data.download.shows.model.ShowsDownload
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -14,6 +15,7 @@ import tachiyomi.domain.items.episode.interactor.GetEpisode
 import tachiyomi.domain.source.anime.service.AnimeSourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * This class is used to persist active downloads across application restarts.
@@ -88,30 +90,32 @@ class ShowsDownloadStore(
     }
 
     /**
-     * Returns the list of downloads to restore. It should be called in a background thread.
+     * Returns the saved downloads in queue order. Downloads whose source isn't
+     * available stay saved, so they return once its extension does.
      */
-    fun restore(): List<ShowsDownload> {
-        val objs = preferences.all
-            .mapNotNull { it.value as? String }
-            .mapNotNull { deserialize(it) }
-            .sortedBy { it.order }
+    suspend fun restore(): List<ShowsDownload> {
+        val saved = preferences.all
+            .mapNotNull { (key, value) -> (value as? String)?.let(::deserialize)?.let { key to it } }
+            .sortedBy { (_, obj) -> obj.order }
+        if (saved.isEmpty()) return emptyList()
+        // Keep numbering after what is already saved
+        counter = saved.last().second.order + 1
 
-        val downloads = mutableListOf<ShowsDownload>()
-        if (objs.isNotEmpty()) {
-            val cachedAnime = mutableMapOf<Long, Anime?>()
-            for ((animeId, episodeId) in objs) {
-                val anime = cachedAnime.getOrPut(animeId) {
-                    runBlocking { getAnime.await(animeId) }
-                } ?: continue
-                val source = sourceManager.get(anime.source) as? AnimeHttpSource ?: continue
-                val episode = runBlocking { getEpisode.await(episodeId) } ?: continue
-                downloads.add(ShowsDownload(source, anime, episode))
+        // Right after a cold start no extension has been loaded yet
+        withTimeoutOrNull(SOURCES_TIMEOUT) { sourceManager.isInitialized.first { it } }
+
+        val cachedAnime = mutableMapOf<Long, Anime?>()
+        return saved.mapNotNull { (key, obj) ->
+            val anime = cachedAnime.getOrPut(obj.animeId) { getAnime.await(obj.animeId) }
+            val episode = getEpisode.await(obj.episodeId)
+            if (anime == null || episode == null) {
+                preferences.edit { remove(key) }
+                return@mapNotNull null
             }
+            val source = sourceManager.get(anime.source) as? AnimeHttpSource
+                ?: return@mapNotNull null
+            ShowsDownload(source, anime, episode)
         }
-
-        // Clear the store, downloads will be added again immediately.
-        clear()
-        return downloads
     }
 
     /**
@@ -147,3 +151,5 @@ class ShowsDownloadStore(
  */
 @Serializable
 private data class AnimeDownloadObject(val animeId: Long, val episodeId: Long, val order: Int)
+
+private val SOURCES_TIMEOUT = 60.seconds

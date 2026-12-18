@@ -56,6 +56,22 @@ data class NovelDownloadHeaderItem(
         return result
     }
 
+    /**
+     * This source's downloads matching [query] by source, title or chapter name,
+     * or null when there are none.
+     */
+    fun filter(query: String): NovelDownloadHeaderItem? {
+        if (name.contains(query, ignoreCase = true)) return this
+        val matches = subItems.filter {
+            it.download.novel.title.contains(query, ignoreCase = true) ||
+                it.download.chapter.name.contains(query, ignoreCase = true)
+        }
+        if (matches.isEmpty()) return null
+        return NovelDownloadHeaderItem(id, name, matches.size).apply {
+            addSubItems(0, matches.map { NovelDownloadItem(it.download, this) })
+        }
+    }
+
     init {
         isHidden = false
         isExpanded = true

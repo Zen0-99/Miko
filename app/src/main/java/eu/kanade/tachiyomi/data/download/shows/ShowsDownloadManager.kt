@@ -63,8 +63,7 @@ class ShowsDownloadManager(
         get() = downloader.queueState
 
     // For use by DownloadService only
-    fun downloaderStart() = downloader.start()
-    fun downloaderStop(reason: String? = null) = downloader.stop(reason)
+    suspend fun runDownloader() = downloader.run()
 
     val isDownloaderRunning
         get() = ShowsDownloadJob.isRunningFlow(context)
@@ -75,17 +74,14 @@ class ShowsDownloadManager(
     fun startDownloads() {
         if (downloader.isRunning) return
 
-        if (ShowsDownloadJob.isRunning(context)) {
-            downloader.start()
-        } else {
-            ShowsDownloadJob.start(context)
-        }
+        ShowsDownloadJob.start(context)
     }
 
     /**
      * Tells the downloader to pause downloads.
      */
     fun pauseDownloads() {
+        downloader.pause()
         downloader.stop()
     }
 
@@ -158,7 +154,7 @@ class ShowsDownloadManager(
             addAll(0, downloads)
             reorderQueue(this)
         }
-        if (!ShowsDownloadJob.isRunning(context)) startDownloads()
+        startDownloads()
     }
 
     /**
@@ -315,7 +311,7 @@ class ShowsDownloadManager(
     private fun removeFromDownloadQueue(episodes: List<Episode>) {
         val wasRunning = downloader.isRunning
         if (wasRunning) {
-            downloader.pause()
+            downloader.interrupt()
         }
 
         downloader.removeFromQueue(episodes)

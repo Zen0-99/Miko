@@ -25,7 +25,6 @@ import eu.kanade.tachiyomi.data.download.novel.NovelDownloadManager
 import eu.kanade.tachiyomi.data.track.Tracker
 import eu.kanade.tachiyomi.data.track.TrackerManager
 import eu.kanade.tachiyomi.novelsource.model.SNovel
-import eu.kanade.tachiyomi.novelsource.online.NovelHttpSource
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.PersistentList
 import kotlinx.collections.immutable.mutate
@@ -670,24 +669,12 @@ class NovelLibraryScreenModel(
                     .sortedBy { it.sourceOrder }
                     .filter { !it.read }
                     .filterNot { chapter ->
-                        val isDownloaded = if (
-                            eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
-                                .isCanonicalUrl(novel.url)
-                        ) {
-                            downloadManager.isCanonChapterDownloaded(
-                                chapter.name,
-                                chapter.scanlator,
-                                novel.title,
-                                emptyList(),
-                            )
-                        } else {
-                            downloadManager.isChapterDownloaded(
-                                chapter.name,
-                                chapter.scanlator,
-                                novel.title,
-                                novel.source,
-                            )
-                        }
+                        val isDownloaded = downloadManager.isChapterDownloaded(
+                            chapter.name,
+                            chapter.scanlator,
+                            novel.title,
+                            novel.source,
+                        )
                         downloadManager.getQueuedDownloadOrNull(chapter.id) != null || isDownloaded
                     }
                     .let { if (amount != null) it.take(amount) else it }
@@ -1333,10 +1320,7 @@ class NovelLibraryScreenModel(
 
             if (deleteChapters) {
                 novelsToDelete.forEach { novel ->
-                    val source = sourceManager.get(novel.source) as? NovelHttpSource
-                    if (source != null) {
-                        downloadManager.deleteNovel(novel, source)
-                    }
+                    downloadManager.deleteNovel(novel, sourceManager.getOrStub(novel.source))
                 }
             }
         }

@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.core.net.toUri
 import com.hippo.unifile.UniFile
+import eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
 import eu.kanade.tachiyomi.extension.novel.NovelExtensionManager
 import eu.kanade.tachiyomi.novelsource.NovelSource
 import eu.kanade.tachiyomi.util.size
@@ -117,7 +118,8 @@ class NovelDownloadCache(
         sourceId: Long,
         skipCache: Boolean,
     ): Boolean {
-        if (skipCache) {
+        // A canonical entry has no folder of its own to look in.
+        if (skipCache && sourceId != CanonicalCatalog.CANONICAL_SOURCE_ID) {
             val source = sourceManager.getOrStub(sourceId)
             return provider.findChapterDir(
                 chapterName,
@@ -129,33 +131,32 @@ class NovelDownloadCache(
 
         renewCache()
 
-        val sourceDir = rootDownloadsDir.sourceDirs[sourceId]
-        if (sourceDir != null) {
-            val novelDir = sourceDir.novelDirs[provider.getNovelDirName(novelTitle)]
-            if (novelDir != null) {
-                return provider.getValidChapterDirNames(chapterName, chapterScanlator)
-                    .any { it in novelDir.chapterDirs }
-            }
+        val validNames = provider.getValidChapterDirNames(chapterName, chapterScanlator)
+        return novelDirs(novelTitle, sourceId).any { novelDir ->
+            validNames.any { it in novelDir.chapterDirs }
         }
-        return false
     }
 
     /**
-     * Name-keyed lookup across every scanned source dir — canon chapters
-     * (`mk:` mints) may have no carrier matrix, but their files still sit
-     * under whichever source dir downloaded them.
+     * Cached folders holding a title's downloads. A canonical entry has no
+     * source of its own (id 0): each chapter sits in the folder of the source
+     * that served it, so every source's folder for the title counts.
      */
-    fun isChapterDownloadedAnySource(
-        chapterName: String,
-        chapterScanlator: String?,
-        novelTitle: String,
-    ): Boolean {
-        renewCache()
-        val novelDirName = provider.getNovelDirName(novelTitle)
-        val validNames = provider.getValidChapterDirNames(chapterName, chapterScanlator).toSet()
-        return rootDownloadsDir.sourceDirs.values.any { sourceDir ->
-            sourceDir.novelDirs[novelDirName]?.chapterDirs?.any { it in validNames } == true
+    private fun novelDirs(novelTitle: String, sourceId: Long): List<NovelDirectory> {
+        val sourceDirs = if (sourceId == CanonicalCatalog.CANONICAL_SOURCE_ID) {
+            rootDownloadsDir.sourceDirs.values
+        } else {
+            listOfNotNull(rootDownloadsDir.sourceDirs[sourceId])
         }
+        val dirName = provider.getNovelDirName(novelTitle)
+        return sourceDirs.mapNotNull { it.novelDirs[dirName] }
+    }
+
+    /** Ids of the sources with a download folder for this title. */
+    fun sourceIdsWith(novelTitle: String): Set<Long> {
+        renewCache()
+        val dirName = provider.getNovelDirName(novelTitle)
+        return rootDownloadsDir.sourceDirs.filterValues { dirName in it.novelDirs }.keys
     }
 
     fun getTotalDownloadCount(): Int {
@@ -169,24 +170,8 @@ class NovelDownloadCache(
 
     fun getDownloadCount(novel: Novel): Int {
         renewCache()
-        val sourceDir = rootDownloadsDir.sourceDirs[novel.source]
-        if (sourceDir != null) {
-            val novelDir = sourceDir.novelDirs[provider.getNovelDirName(novel.title)]
-            if (novelDir != null) {
-                return novelDir.chapterDirs.size
-            }
-        }
-        return 0
-    }
 
-    /** Total chapter files for a novel title across every source dir —
-     *  canon works have no single home source. */
-    fun getDownloadCountAnySource(novelTitle: String): Int {
-        renewCache()
-        val novelDirName = provider.getNovelDirName(novelTitle)
-        return rootDownloadsDir.sourceDirs.values.sumOf { sourceDir ->
-            sourceDir.novelDirs[novelDirName]?.chapterDirs?.size ?: 0
-        }
+        return novelDirs(novel.title, novel.source).sumOf { it.chapterDirs.size }
     }
 
     fun getTotalDownloadSize(): Long {
@@ -198,19 +183,24 @@ class NovelDownloadCache(
 
     fun getDownloadSize(novel: Novel): Long {
         renewCache()
-        return rootDownloadsDir.sourceDirs[novel.source]?.novelDirs?.get(
-            provider.getNovelDirName(novel.title),
-        )?.dir?.size() ?: 0
+
+        return novelDirs(novel.title, novel.source).sumOf { it.dir?.size() ?: 0L }
     }
 
-    suspend fun addChapter(chapterDirName: String, novelUniFile: UniFile, novel: Novel) {
+    /**
+     * Adds a chapter that has just been downloaded to this cache.
+     *
+     * @param sourceId the source whose folder holds the chapter (a canonical
+     *   novel's own source id never does).
+     */
+    suspend fun addChapter(chapterDirName: String, novelUniFile: UniFile, novel: Novel, sourceId: Long) {
         rootDownloadsDirMutex.withLock {
-            var sourceDir = rootDownloadsDir.sourceDirs[novel.source]
+            var sourceDir = rootDownloadsDir.sourceDirs[sourceId]
             if (sourceDir == null) {
-                val source = sourceManager.get(novel.source) ?: return
+                val source = sourceManager.getOrStub(sourceId)
                 val sourceUniFile = provider.findSourceDir(source) ?: return
                 sourceDir = NovelSourceDirectory(sourceUniFile)
-                rootDownloadsDir.sourceDirs += novel.source to sourceDir
+                rootDownloadsDir.sourceDirs += sourceId to sourceDir
             }
 
             val novelDirName = provider.getNovelDirName(novel.title)
@@ -226,9 +216,9 @@ class NovelDownloadCache(
         notifyChanges()
     }
 
-    suspend fun removeChapter(chapter: NovelChapter, novel: Novel) {
+    suspend fun removeChapter(chapter: NovelChapter, novel: Novel, sourceId: Long) {
         rootDownloadsDirMutex.withLock {
-            val sourceDir = rootDownloadsDir.sourceDirs[novel.source] ?: return
+            val sourceDir = rootDownloadsDir.sourceDirs[sourceId] ?: return
             val novelDir = sourceDir.novelDirs[provider.getNovelDirName(novel.title)] ?: return
             provider.getValidChapterDirNames(chapter.name, chapter.scanlator).forEach {
                 if (it in novelDir.chapterDirs) {
@@ -239,9 +229,9 @@ class NovelDownloadCache(
         notifyChanges()
     }
 
-    suspend fun removeChapters(chapters: List<NovelChapter>, novel: Novel) {
+    suspend fun removeChapters(chapters: List<NovelChapter>, novel: Novel, sourceId: Long) {
         rootDownloadsDirMutex.withLock {
-            val sourceDir = rootDownloadsDir.sourceDirs[novel.source] ?: return
+            val sourceDir = rootDownloadsDir.sourceDirs[sourceId] ?: return
             val novelDir = sourceDir.novelDirs[provider.getNovelDirName(novel.title)] ?: return
             chapters.forEach { chapter ->
                 provider.getValidChapterDirNames(chapter.name, chapter.scanlator).forEach {
@@ -254,9 +244,9 @@ class NovelDownloadCache(
         notifyChanges()
     }
 
-    suspend fun removeNovel(novel: Novel) {
+    suspend fun removeNovel(novel: Novel, sourceId: Long) {
         rootDownloadsDirMutex.withLock {
-            val sourceDir = rootDownloadsDir.sourceDirs[novel.source] ?: return
+            val sourceDir = rootDownloadsDir.sourceDirs[sourceId] ?: return
             val novelDirName = provider.getNovelDirName(novel.title)
             if (sourceDir.novelDirs.containsKey(novelDirName)) {
                 sourceDir.novelDirs -= novelDirName
@@ -273,8 +263,9 @@ class NovelDownloadCache(
     }
 
     fun invalidateCache() {
-        lastRenew = 0L
         renewalJob?.cancel()
+        // After the cancel: a cancelled renewal stamps lastRenew itself.
+        lastRenew = 0L
         diskCacheFile.delete()
         renewCache()
     }
@@ -349,7 +340,10 @@ class NovelDownloadCache(
     }
 
     private fun getSources(): List<NovelSource> {
-        return sourceManager.getOnlineSources() + sourceManager.getStubSources()
+        // Stubs first: an installed source wins the folder name. Catalogue
+        // sources rather than online ones — plugin sources aren't
+        // NovelHttpSource and their folders would be skipped.
+        return sourceManager.getStubSources() + sourceManager.getCatalogueSources()
     }
 
     private fun notifyChanges() {

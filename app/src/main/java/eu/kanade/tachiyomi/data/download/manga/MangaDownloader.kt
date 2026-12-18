@@ -6,7 +6,10 @@ import eu.kanade.domain.entries.manga.model.getComicInfo
 import eu.kanade.domain.items.chapter.model.toSChapter
 import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.data.cache.ChapterCache
+import eu.kanade.tachiyomi.data.download.downloadBlockedReason
 import eu.kanade.tachiyomi.data.download.manga.model.MangaDownload
+import eu.kanade.tachiyomi.data.download.renameOrThrow
+import eu.kanade.tachiyomi.data.download.retryDownload
 import eu.kanade.tachiyomi.data.library.manga.MangaLibraryUpdateNotifier
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.source.UnmeteredSource
@@ -17,22 +20,28 @@ import eu.kanade.tachiyomi.util.storage.DiskUtil.NOMEDIA_FILE
 import eu.kanade.tachiyomi.util.storage.saveTo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapMerge
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
@@ -49,7 +58,6 @@ import okio.buffer
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.core.common.storage.extension
 import tachiyomi.core.common.util.lang.launchIO
-import tachiyomi.core.common.util.lang.launchNow
 import tachiyomi.core.common.util.lang.withIOContext
 import tachiyomi.core.common.util.system.ImageUtil
 import tachiyomi.core.common.util.system.logcat
@@ -67,6 +75,7 @@ import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 import java.io.File
 import java.util.Locale
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * This class is the one in charge of downloading chapters.
@@ -115,25 +124,40 @@ class MangaDownloader(
     private val throttler = Throttler()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var downloaderJob: Job? = null
+
+    /** The running download loop, null while nothing runs. */
+    private val downloaderJob = MutableStateFlow<Job?>(null)
+
+    /** The worker the downloader currently runs for, see [run]. */
+    @Volatile
+    private var runner: Any? = null
 
     /**
      * Whether the downloader is running.
      */
     val isRunning: Boolean
-        get() = downloaderJob?.isActive ?: false
+        get() = downloaderJob.value?.isActive ?: false
 
     /**
-     * Whether the downloader is paused
+     * Whether the user paused the downloads. Stays set until they are started
+     * again, so adding to a paused queue doesn't restart it.
      */
     @Volatile
     var isPaused: Boolean = false
+        private set
+
+    /** Loads the queue saved by the previous app run. */
+    private val restored: Job = scope.launch {
+        addAllToQueue(store.restore())
+    }
 
     init {
-        launchNow {
-            val chapters = async { store.restore() }
-            addAllToQueue(chapters.await())
-        }
+        // The network choice is part of the worker's constraints, so a worker
+        // that is running or waiting has to be replaced when it changes.
+        downloadPreferences.downloadOnlyOverWifi().changes()
+            .drop(1)
+            .onEach { if (MangaDownloadJob.isActive(context)) MangaDownloadJob.start(context) }
+            .launchIn(scope)
     }
 
     /**
@@ -158,39 +182,65 @@ class MangaDownloader(
     }
 
     /**
+     * Runs the queue for a worker and returns once nothing is left to do or the
+     * user paused it. When the worker is cancelled — the network went away —
+     * unfinished downloads go back to waiting, and continue when the worker is
+     * started again.
+     */
+    suspend fun run() {
+        restored.join()
+        val token = Any()
+        runner = token
+        start()
+        try {
+            // Queue edits stop and restart the loop, so only a lasting stop counts.
+            downloaderJob.debounce(1.seconds).first { it == null }
+        } catch (e: CancellationException) {
+            // A replacement worker may already have taken over.
+            if (runner === token && isRunning) {
+                interrupt()
+                context.downloadBlockedReason(downloadPreferences.downloadOnlyOverWifi().get())
+                    ?.let { notifier.onWarning(it) }
+            }
+            throw e
+        }
+    }
+
+    /**
      * Stops the downloader.
      */
-    fun stop(reason: String? = null) {
+    fun stop() {
         cancelDownloaderJob()
         queueState.value
             .filter { it.status == MangaDownload.State.DOWNLOADING }
             .forEach { it.status = MangaDownload.State.ERROR }
 
-        if (reason != null) {
-            notifier.onWarning(reason)
-            return
-        }
-
         if (isPaused && queueState.value.isNotEmpty()) {
             notifier.onPaused()
         } else {
+            isPaused = false
             notifier.onComplete()
         }
-
-        isPaused = false
 
         MangaDownloadJob.stop(context)
     }
 
     /**
-     * Pauses the downloader
+     * Pauses the downloader on the user's request.
      */
     fun pause() {
+        interrupt()
+        isPaused = true
+    }
+
+    /**
+     * Halts the running downloads and puts them back in the queue.
+     */
+    fun interrupt() {
         cancelDownloaderJob()
         queueState.value
             .filter { it.status == MangaDownload.State.DOWNLOADING }
             .forEach { it.status = MangaDownload.State.QUEUE }
-        isPaused = true
     }
 
     /**
@@ -200,16 +250,19 @@ class MangaDownloader(
         cancelDownloaderJob()
 
         internalClearQueue()
+        // Also drops saved downloads whose source is currently missing.
+        store.clear()
         notifier.dismissProgress()
     }
 
     /**
      * Prepares the subscriptions to start downloading.
      */
+    @Synchronized
     private fun launchDownloaderJob() {
         if (isRunning) return
 
-        downloaderJob = scope.launch {
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             val activeDownloadsFlow = queueState.transformLatest { queue ->
                 while (true) {
                     val activeDownloads = queue.asSequence()
@@ -229,6 +282,8 @@ class MangaDownloader(
                         }.filter { it }
                     activeDownloadsErroredFlow.first()
                 }
+
+                if (areAllDownloadsFinished()) stop()
             }.distinctUntilChanged()
 
             // Use supervisorScope to cancel child jobs when the downloader job is cancelled
@@ -249,6 +304,10 @@ class MangaDownloader(
                 }
             }
         }
+        // Published before it runs, so a loop that ends at once is seen as ended
+        downloaderJob.value = job
+        job.invokeOnCompletion { downloaderJob.compareAndSet(job, null) }
+        job.start()
     }
 
     private fun CoroutineScope.launchDownloadJob(download: MangaDownload) = launchIO {
@@ -259,12 +318,10 @@ class MangaDownloader(
             if (download.status == MangaDownload.State.DOWNLOADED) {
                 removeFromQueue(download)
             }
-            if (areAllDownloadsFinished()) {
-                stop()
-            }
         } catch (e: Throwable) {
             if (e is CancellationException) throw e
             logcat(LogPriority.ERROR, e)
+            download.status = MangaDownload.State.ERROR
             notifier.onError(e.message)
             stop()
         }
@@ -273,9 +330,10 @@ class MangaDownloader(
     /**
      * Destroys the downloader subscriptions.
      */
+    @Synchronized
     private fun cancelDownloaderJob() {
-        downloaderJob?.cancel()
-        downloaderJob = null
+        downloaderJob.value?.cancel()
+        downloaderJob.value = null
     }
 
     /**
@@ -296,7 +354,6 @@ class MangaDownloader(
         // Canon chapters carry source id 0 (the local stub) — each one
         // routes to a carrier source via the chapter router instead.
         val source = sourceManager.get(manga.source) as? HttpSource
-        val wasEmpty = queueState.value.isEmpty()
         // (No asSequence — resolveDownload suspends, which Sequence
         //  lambdas can't.)
         val unrouted = mutableListOf<Chapter>()
@@ -324,7 +381,7 @@ class MangaDownloader(
             addAllToQueue(chaptersToQueue)
 
             // Start downloader if needed
-            if (autoStart && wasEmpty) {
+            if (autoStart && !isPaused && !isRunning) {
                 val queuedDownloads = queueState.value.count { it: MangaDownload -> it.source !is UnmeteredSource }
                 val maxDownloadsFromSource = queueState.value
                     .groupBy { it.source }
@@ -341,6 +398,8 @@ class MangaDownloader(
                         NotificationHandler.openUrl(context, MangaLibraryUpdateNotifier.HELP_WARNING_URL),
                     )
                 }
+                context.downloadBlockedReason(downloadPreferences.downloadOnlyOverWifi().get())
+                    ?.let { notifier.onWarning(it) }
                 MangaDownloadJob.start(context)
             }
         }
@@ -416,10 +475,10 @@ class MangaDownloader(
             // If the page list already exists, start from the file
             val pageList = download.pages ?: run {
                 // Otherwise, pull page list from network and add them to download object
-                val pages = download.source.getPageList(download.chapter.toSChapter())
-
-                if (pages.isEmpty()) {
-                    throw Exception(context.stringResource(MR.strings.page_list_empty_error))
+                val pages = retryDownload {
+                    download.source.getPageList(download.chapter.toSChapter()).ifEmpty {
+                        throw Exception(context.stringResource(MR.strings.page_list_empty_error))
+                    }
                 }
                 // Don't trust index from source
                 val reIndexedPages = pages.mapIndexed { index, page ->
@@ -488,20 +547,22 @@ class MangaDownloader(
             if (downloadPreferences.saveChaptersAsCBZ().get()) {
                 archiveChapter(mangaDir, chapterDirname, tmpDir)
             } else {
-                tmpDir.renameTo(chapterDirname)
+                tmpDir.renameOrThrow(chapterDirname)
             }
 
             // The files are in place — the download is complete.
             // Bookkeeping failures must not downgrade it to ERROR.
             download.status = MangaDownload.State.DOWNLOADED
             try {
-                cache.addChapter(chapterDirname, mangaDir, download.manga)
+                cache.addChapter(chapterDirname, mangaDir, download.manga, download.source.id)
                 DiskUtil.createNoMediaFile(tmpDir, context)
             } catch (e: Throwable) {
                 logcat(LogPriority.ERROR, e)
             }
         } catch (error: Throwable) {
-            if (error is CancellationException) throw error
+            // A source's own timeout is a CancellationException as well; only a
+            // real cancellation may leave without a result.
+            currentCoroutineContext().ensureActive()
             // If the page list threw, it will resume here
             logcat(LogPriority.ERROR, error)
             download.status = MangaDownload.State.ERROR
@@ -710,7 +771,7 @@ class MangaDownloader(
                 writer.write(file)
             }
         }
-        zip.renameTo("$dirname.cbz")
+        zip.renameOrThrow("$dirname.cbz")
         tmpDir.delete()
     }
 
@@ -755,12 +816,15 @@ class MangaDownloader(
     }
 
     private fun addAllToQueue(downloads: List<MangaDownload>) {
-        _queueState.update {
-            downloads.forEach { download ->
+        _queueState.update { queue ->
+            // The saved queue may still be loading while new items are added
+            val queued = queue.mapTo(mutableSetOf()) { it.chapter.id }
+            val added = downloads.filter { queued.add(it.chapter.id) }
+            added.forEach { download ->
                 download.status = MangaDownload.State.QUEUE
             }
-            store.addAll(downloads)
-            it + downloads
+            store.addAll(added)
+            queue + added
         }
     }
 
@@ -807,7 +871,7 @@ class MangaDownloader(
                     download.status = MangaDownload.State.NOT_DOWNLOADED
                 }
             }
-            store.clear()
+            store.removeAll(it)
             emptyList()
         }
     }
@@ -821,7 +885,7 @@ class MangaDownloader(
             return
         }
 
-        pause()
+        interrupt()
         internalClearQueue()
         addAllToQueue(downloads)
 

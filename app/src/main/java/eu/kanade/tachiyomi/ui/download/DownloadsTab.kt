@@ -40,7 +40,6 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -114,45 +113,18 @@ data object DownloadsTab : Tab {
         val novelDownloadListRaw by novelScreenModel.state.collectAsState()
         var searchQuery by remember { mutableStateOf<String?>(null) }
         val isSearchActive = searchQuery != null
-        val animeDownloadList by remember(animeDownloadListRaw, searchQuery) {
-            derivedStateOf {
-                val q = searchQuery
-                if (q.isNullOrBlank()) {
-                    animeDownloadListRaw
-                } else {
-                    animeDownloadListRaw.filter { it.name.contains(q, ignoreCase = true) }
-                }
-            }
+        val animeDownloadList = remember(animeDownloadListRaw, searchQuery) {
+            animeDownloadListRaw.filterBy(searchQuery) { header, query -> header.filter(query) }
         }
-        val mangaDownloadList by remember(mangaDownloadListRaw, searchQuery) {
-            derivedStateOf {
-                val q = searchQuery
-                if (q.isNullOrBlank()) {
-                    mangaDownloadListRaw
-                } else {
-                    mangaDownloadListRaw.filter { it.name.contains(q, ignoreCase = true) }
-                }
-            }
+        val mangaDownloadList = remember(mangaDownloadListRaw, searchQuery) {
+            mangaDownloadListRaw.filterBy(searchQuery) { header, query -> header.filter(query) }
         }
-        val novelDownloadList by remember(novelDownloadListRaw, searchQuery) {
-            derivedStateOf {
-                val q = searchQuery
-                if (q.isNullOrBlank()) {
-                    novelDownloadListRaw
-                } else {
-                    novelDownloadListRaw.filter { it.name.contains(q, ignoreCase = true) }
-                }
-            }
+        val novelDownloadList = remember(novelDownloadListRaw, searchQuery) {
+            novelDownloadListRaw.filterBy(searchQuery) { header, query -> header.filter(query) }
         }
-        val animeDownloadCount by remember {
-            derivedStateOf { animeDownloadList.sumOf { it.subItems.size } }
-        }
-        val mangaDownloadCount by remember {
-            derivedStateOf { mangaDownloadList.sumOf { it.subItems.size } }
-        }
-        val novelDownloadCount by remember {
-            derivedStateOf { novelDownloadList.sumOf { it.subItems.size } }
-        }
+        val animeDownloadCount = animeDownloadList.sumOf { it.subItems.size }
+        val mangaDownloadCount = mangaDownloadList.sumOf { it.subItems.size }
+        val novelDownloadCount = novelDownloadList.sumOf { it.subItems.size }
 
         val state = rememberPagerState { 3 }
         val snackbarHostState = remember { SnackbarHostState() }
@@ -698,4 +670,8 @@ data object DownloadsTab : Tab {
             )
         }
     }
+}
+
+private fun <T : Any> List<T>.filterBy(query: String?, matching: (T, String) -> T?): List<T> {
+    return if (query.isNullOrBlank()) this else mapNotNull { matching(it, query.trim()) }
 }

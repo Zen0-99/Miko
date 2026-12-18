@@ -1,7 +1,11 @@
 package eu.kanade.tachiyomi.data.mikodb
 
 import eu.kanade.domain.items.chapter.interactor.SyncChaptersWithSource
+import eu.kanade.tachiyomi.data.download.manga.MangaDownloadManager
+import eu.kanade.tachiyomi.data.download.novel.NovelDownloadManager
 import eu.kanade.tachiyomi.source.model.SChapter
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import logcat.logcat
 import tachiyomi.domain.entries.manga.model.Manga
 import tachiyomi.domain.entries.novel.model.Novel
@@ -12,6 +16,7 @@ import tachiyomi.domain.items.chapter.model.NovelChapterUpdate
 import tachiyomi.domain.items.chapter.repository.ChapterRepository
 import tachiyomi.domain.items.chapter.repository.NovelChapterRepository
 import tachiyomi.domain.source.manga.service.MangaSourceManager
+import tachiyomi.domain.source.novel.service.NovelSourceManager
 import uy.kohesive.injekt.Injekt
 import uy.kohesive.injekt.api.get
 
@@ -55,7 +60,7 @@ class CanonicalChapterSync(
         }.onFailure { e ->
             logcat { "canonChapterSync $workId: ${e.message}" }
         }.getOrElse { return emptyList() }
-        repairCanonRows(manga.id, canon)
+        repairCanonRows(manga, canon)
         // This stub is now serviceable — entries that cached "no
         // canonical" while it was chapter-less must re-evaluate.
         if (added.isNotEmpty()) {
@@ -104,11 +109,12 @@ class CanonicalChapterSync(
      * values.
      */
     private suspend fun repairCanonRows(
-        mangaId: Long,
+        manga: Manga,
         canon: List<CanonicalChapterMap.CanonChapter>,
     ) {
         val bySeq = canon.associateBy { it.seq }
-        val fixes = chapterRepository.getChapterByMangaId(mangaId)
+        val renamed = mutableListOf<Pair<Chapter, Chapter>>()
+        val fixes = chapterRepository.getChapterByMangaId(manga.id)
             .mapNotNull { row ->
                 val seq = row.url.removePrefix("canon:").substringAfterLast(':')
                     .toIntOrNull()
@@ -117,6 +123,7 @@ class CanonicalChapterSync(
                 val wantName = normalizeLabel(c.label, c.number)
                 val wantDate = c.dateUpload ?: 0L
                 if (row.name != wantName || row.dateUpload != wantDate || !row.scanlator.isNullOrEmpty()) {
+                    renamed += row to row.copy(name = wantName, scanlator = null)
                     ChapterUpdate(
                         id = row.id,
                         name = wantName,
@@ -131,7 +138,40 @@ class CanonicalChapterSync(
             }
         if (fixes.isNotEmpty()) {
             runCatching { chapterRepository.updateAllChapters(fixes) }
+                .onSuccess { renameDownloads(manga, renamed) }
                 .onFailure { logcat { "canonChapterSync repair: ${it.message}" } }
+        }
+    }
+
+    /**
+     * Downloads are found by chapter name, so the files have to follow a row
+     * that got a new one — otherwise a downloaded chapter turns back into a
+     * not-downloaded one.
+     */
+    private suspend fun renameDownloads(manga: Manga, renamed: List<Pair<Chapter, Chapter>>) {
+        val downloadManager = Injekt.get<MangaDownloadManager>()
+        val source = sourceManager.getOrStub(manga.source)
+        renamed.forEach { (old, new) ->
+            // A file that can't be renamed must not stop the chapter sync
+            runCatching {
+                if (downloadManager.isChapterDownloaded(old.name, old.scanlator, manga.title, manga.source)) {
+                    downloadManager.renameChapter(source, manga, old, new)
+                }
+            }.onFailure { logcat { "canonChapterSync rename: ${it.message}" } }
+            currentCoroutineContext().ensureActive()
+        }
+    }
+
+    private suspend fun renameNovelDownloads(novel: Novel, renamed: List<Pair<NovelChapter, NovelChapter>>) {
+        val downloadManager = Injekt.get<NovelDownloadManager>()
+        val source = Injekt.get<NovelSourceManager>().getOrStub(novel.source)
+        renamed.forEach { (old, new) ->
+            runCatching {
+                if (downloadManager.isChapterDownloaded(old.name, old.scanlator, novel.title, novel.source)) {
+                    downloadManager.renameChapter(source, novel, old, new)
+                }
+            }.onFailure { logcat { "canonChapterSync novel rename: ${it.message}" } }
+            currentCoroutineContext().ensureActive()
         }
     }
 
@@ -267,6 +307,7 @@ class CanonicalChapterSync(
         // Repair rows stamped by the old pipeline (pkg scanlator, fake
         // upload date, raw label) — insert-only below can't fix them.
         val bySeq = canon.associateBy { it.seq }
+        val renamed = mutableListOf<Pair<NovelChapter, NovelChapter>>()
         val fixes = existing.mapNotNull { row ->
             val seq = row.url.removePrefix("canon:").substringAfterLast(':')
                 .toIntOrNull()
@@ -275,6 +316,7 @@ class CanonicalChapterSync(
             val wantName = normalizeLabel(c.label, c.number)
             val wantDate = c.dateUpload ?: 0L
             if (row.name != wantName || row.dateUpload != wantDate || !row.scanlator.isNullOrEmpty()) {
+                renamed += row to row.copy(name = wantName, scanlator = null)
                 NovelChapterUpdate(
                     id = row.id,
                     name = wantName,
@@ -287,6 +329,7 @@ class CanonicalChapterSync(
         }
         if (fixes.isNotEmpty()) {
             runCatching { novelChapterRepository.updateAllNovelChapters(fixes) }
+                .onSuccess { renameNovelDownloads(novel, renamed) }
                 .onFailure { logcat { "canonChapterSync novel repair: ${it.message}" } }
         }
 

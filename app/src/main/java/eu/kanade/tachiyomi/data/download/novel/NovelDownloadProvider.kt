@@ -73,8 +73,19 @@ class NovelDownloadProvider(
         }
     }
 
+    /**
+     * Built from the source's name, not `toString()`: plugin and built-in
+     * sources don't override it, and the default one changes on every app
+     * start — downloads made under it were lost after a restart.
+     */
     fun getSourceDirName(source: NovelSource): String {
-        return DiskUtil.buildValidFilename(source.toString())
+        return DiskUtil.buildValidFilename(
+            if (source.name.isBlank() || source.lang.isBlank()) {
+                source.id.toString()
+            } else {
+                "${source.name} (${source.lang.uppercase()})"
+            },
+        )
     }
 
     fun getNovelDirName(novelTitle: String): String {

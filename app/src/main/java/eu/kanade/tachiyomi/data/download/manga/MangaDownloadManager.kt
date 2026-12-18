@@ -2,6 +2,9 @@ package eu.kanade.tachiyomi.data.download.manga
 
 import android.content.Context
 import eu.kanade.tachiyomi.data.download.manga.model.MangaDownload
+import eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
+import eu.kanade.tachiyomi.data.mikodb.WorkCarriers
+import eu.kanade.tachiyomi.data.mikodb.WorkIdResolver
 import eu.kanade.tachiyomi.source.MangaSource
 import eu.kanade.tachiyomi.source.model.Page
 import eu.kanade.tachiyomi.source.online.HttpSource
@@ -30,7 +33,7 @@ import tachiyomi.domain.items.chapter.model.Chapter
 import tachiyomi.domain.source.manga.service.MangaSourceManager
 import tachiyomi.domain.storage.service.StorageManager
 import tachiyomi.i18n.MR
-import tachiyomi.source.local.entries.manga.LocalMangaSource
+import tachiyomi.source.local.entries.manga.isLocal
 import tachiyomi.source.local.io.ArchiveManga
 import tachiyomi.source.local.io.manga.LocalMangaSourceFileSystem
 import uy.kohesive.injekt.Injekt
@@ -52,7 +55,7 @@ class MangaDownloadManager(
     private val downloadPreferences: DownloadPreferences = Injekt.get(),
 ) {
 
-    private val workCarriers: eu.kanade.tachiyomi.data.mikodb.WorkCarriers by injectLazy()
+    private val workCarriers: WorkCarriers by injectLazy()
 
     /**
      * Downloader whose only task is to download chapters.
@@ -71,8 +74,7 @@ class MangaDownloadManager(
         get() = downloader.queueState
 
     // For use by DownloadService only
-    fun downloaderStart() = downloader.start()
-    fun downloaderStop(reason: String? = null) = downloader.stop(reason)
+    suspend fun runDownloader() = downloader.run()
 
     val isDownloaderRunning
         get() = MangaDownloadJob.isRunningFlow(context)
@@ -83,11 +85,7 @@ class MangaDownloadManager(
     fun startDownloads() {
         if (downloader.isRunning) return
 
-        if (MangaDownloadJob.isRunning(context)) {
-            downloader.start()
-        } else {
-            MangaDownloadJob.start(context)
-        }
+        MangaDownloadJob.start(context)
     }
 
     /**
@@ -167,14 +165,8 @@ class MangaDownloadManager(
         chapterScanlator: String?,
         manga: Manga,
     ): HttpSource? {
-        val workId = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
-            .workIdFromMangaUrl(manga.url) ?: return null
-        val carrierIds = runCatching {
-            workCarriers.forWork(
-                workId,
-                eu.kanade.tachiyomi.data.mikodb.WorkIdResolver.MEDIUM_MANGA,
-            ).carriers
-        }.getOrNull()?.flatMap { it.sourceIds }.orEmpty()
+        if (!CanonicalCatalog.isCanonicalUrl(manga.url)) return null
+        val carrierIds = carrierSourceIds(manga)
         val carrierSources = carrierIds.mapNotNull { sourceManager.get(it) as? HttpSource }
         val fallbackSources = (sourceManager.getOnlineSources() + sourceManager.getCatalogueSources())
             .filterIsInstance<HttpSource>()
@@ -197,7 +189,7 @@ class MangaDownloadManager(
             addAll(0, downloads)
             reorderQueue(this)
         }
-        if (!MangaDownloadJob.isRunning(context)) startDownloads()
+        startDownloads()
     }
 
     /**
@@ -265,7 +257,7 @@ class MangaDownloadManager(
      * @param manga the manga to check.
      */
     fun getDownloadCount(manga: Manga): Int {
-        return if (manga.source == LocalMangaSource.ID) {
+        return if (manga.isLocal()) {
             LocalMangaSourceFileSystem(storageManager).getFilesInMangaDirectory(manga.url)
                 .count { it.isDirectory || ArchiveManga.isSupported(it) }
         } else {
@@ -286,7 +278,7 @@ class MangaDownloadManager(
      * @param manga the manga to check.
      */
     fun getDownloadSize(manga: Manga): Long {
-        return if (manga.source == LocalMangaSource.ID) {
+        return if (manga.isLocal()) {
             LocalMangaSourceFileSystem(storageManager).getMangaDirectory(manga.url)
                 ?.size() ?: 0L
         } else {
@@ -326,39 +318,36 @@ class MangaDownloadManager(
 
             removeFromDownloadQueue(filteredChapters)
 
-            // Canon rows download under whichever carrier served them —
-            // scan every bound carrier's dir, not just the entry's own
-            // (stub) source dir.
-            val sourcesToScan = if (
-                eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
-                    .workIdFromMangaUrl(manga.url) != null
-            ) {
-                carrierSources(manga).ifEmpty { listOf(source) }
-            } else {
-                listOf(source)
-            }
-            sourcesToScan.forEach { src ->
+            downloadSources(manga, source).forEach { src ->
                 val (mangaDir, chapterDirs) = provider.findChapterDirs(filteredChapters, manga, src)
                 chapterDirs.forEach { it.delete() }
+                cache.removeChapters(filteredChapters, manga, src.id)
                 // Delete manga directory if empty
                 if (mangaDir?.listFiles()?.isEmpty() == true) {
-                    deleteManga(manga, src, removeQueued = false)
+                    deleteMangaDir(manga, src)
                 }
             }
-            cache.removeChapters(filteredChapters, manga)
             filteredChapters
         }
 
-    /** Installed sources behind this work's bound carriers — where canon
-     *  chapter downloads physically live. */
-    private suspend fun carrierSources(manga: Manga): List<MangaSource> {
-        val workId = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
-            .workIdFromMangaUrl(manga.url) ?: return emptyList()
-        val sourceIds = runCatching {
-            workCarriers.forWork(workId, eu.kanade.tachiyomi.data.mikodb.WorkIdResolver.MEDIUM_MANGA)
-                .carriers
+    /**
+     * Sources whose folders can hold this entry's downloads. A canonical
+     * entry's own source id has no folder: its chapters sit with the sources
+     * that served them — the work's carriers, plus any folder already on disk
+     * (also from a source that is no longer bound or installed).
+     */
+    private suspend fun downloadSources(manga: Manga, source: MangaSource): List<MangaSource> {
+        if (!CanonicalCatalog.isCanonicalUrl(manga.url)) return listOf(source)
+        val ids = carrierSourceIds(manga) + cache.sourceIdsWith(manga.title)
+        return ids.distinct().map { sourceManager.getOrStub(it) }
+    }
+
+    /** Source ids behind this work's bound carriers. */
+    private suspend fun carrierSourceIds(manga: Manga): List<Long> {
+        val workId = CanonicalCatalog.workIdFromMangaUrl(manga.url) ?: return emptyList()
+        return runCatching {
+            workCarriers.forWork(workId, WorkIdResolver.MEDIUM_MANGA).carriers
         }.getOrNull()?.flatMap { it.sourceIds }.orEmpty()
-        return sourceIds.mapNotNull { sourceManager.get(it) }
     }
 
     /**
@@ -366,29 +355,30 @@ class MangaDownloadManager(
      *
      * @param manga the manga to delete.
      * @param source the source of the manga.
-     * @param removeQueued whether to also remove queued downloads.
      */
-    fun deleteManga(manga: Manga, source: MangaSource, removeQueued: Boolean = true) {
+    fun deleteManga(manga: Manga, source: MangaSource) {
         launchIO {
-            if (removeQueued) {
-                downloader.removeFromQueue(manga)
-            }
-            provider.findMangaDir(manga.title, source)?.delete()
-            cache.removeManga(manga)
+            downloader.removeFromQueue(manga)
+            downloadSources(manga, source).forEach { deleteMangaDir(manga, it) }
+        }
+    }
 
-            // Delete source directory if empty
-            val sourceDir = provider.findSourceDir(source)
-            if (sourceDir?.listFiles()?.isEmpty() == true) {
-                sourceDir.delete()
-                cache.removeSource(source)
-            }
+    private suspend fun deleteMangaDir(manga: Manga, source: MangaSource) {
+        provider.findMangaDir(manga.title, source)?.delete()
+        cache.removeManga(manga, source.id)
+
+        // Delete source directory if empty
+        val sourceDir = provider.findSourceDir(source)
+        if (sourceDir?.listFiles()?.isEmpty() == true) {
+            sourceDir.delete()
+            cache.removeSource(source)
         }
     }
 
     private fun removeFromDownloadQueue(chapters: List<Chapter>) {
         val wasRunning = downloader.isRunning
         if (wasRunning) {
-            downloader.pause()
+            downloader.interrupt()
         }
 
         downloader.removeFromQueue(chapters)
@@ -419,7 +409,7 @@ class MangaDownloadManager(
         launchIO {
             val pendingChapters = pendingDeleter.getPendingChapters()
             for ((manga, chapters) in pendingChapters) {
-                val source = sourceManager.get(manga.source) ?: continue
+                val source = sourceManager.getOrStub(manga.source)
                 deleteChapters(chapters, manga, source)
             }
         }
@@ -465,26 +455,29 @@ class MangaDownloadManager(
         oldChapter: Chapter,
         newChapter: Chapter,
     ) {
-        val oldNames = provider.getValidChapterDirNames(oldChapter.name, oldChapter.scanlator)
-        val mangaDir = provider.getMangaDir(manga.title, source)
+        downloadSources(manga, source).forEach { src ->
+            val mangaDir = provider.findMangaDir(manga.title, src) ?: return@forEach
 
-        // Assume there's only 1 version of the chapter name formats present
-        val oldDownload = oldNames.asSequence()
-            .mapNotNull { mangaDir.findFile(it) }
-            .firstOrNull() ?: return
+            // Assume there's only 1 version of the chapter name formats present
+            val oldDownload = provider.getValidChapterDirNames(oldChapter.name, oldChapter.scanlator)
+                .firstNotNullOfOrNull { mangaDir.findFile(it) }
+                ?: return@forEach
 
-        var newName = provider.getChapterDirName(newChapter.name, newChapter.scanlator)
-        if (oldDownload.isFile && oldDownload.extension == "cbz") {
-            newName += ".cbz"
-        }
+            var newName = provider.getChapterDirName(newChapter.name, newChapter.scanlator)
+            if (oldDownload.isFile && oldDownload.extension == "cbz") {
+                newName += ".cbz"
+            }
 
-        if (oldDownload.name == newName) return
+            if (oldDownload.name == newName) return@forEach
+            // Another chapter already has this name: never replace its file
+            if (mangaDir.findFile(newName) != null) return@forEach
 
-        if (oldDownload.renameTo(newName)) {
-            cache.removeChapter(oldChapter, manga)
-            cache.addChapter(newName, mangaDir, manga)
-        } else {
-            logcat(LogPriority.ERROR) { "Could not rename downloaded chapter: ${oldNames.joinToString()}" }
+            if (oldDownload.renameTo(newName)) {
+                cache.removeChapter(oldChapter, manga, src.id)
+                cache.addChapter(newName, mangaDir, manga, src.id)
+            } else {
+                logcat(LogPriority.ERROR) { "Could not rename downloaded chapter: ${oldDownload.name}" }
+            }
         }
     }
 

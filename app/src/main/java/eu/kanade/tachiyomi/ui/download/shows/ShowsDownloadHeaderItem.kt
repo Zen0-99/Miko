@@ -56,6 +56,22 @@ data class ShowsDownloadHeaderItem(
         return result
     }
 
+    /**
+     * This source's downloads matching [query] by source, title or episode name,
+     * or null when there are none.
+     */
+    fun filter(query: String): ShowsDownloadHeaderItem? {
+        if (name.contains(query, ignoreCase = true)) return this
+        val matches = subItems.filter {
+            it.download.anime.title.contains(query, ignoreCase = true) ||
+                it.download.episode.name.contains(query, ignoreCase = true)
+        }
+        if (matches.isEmpty()) return null
+        return ShowsDownloadHeaderItem(id, name, matches.size).apply {
+            addSubItems(0, matches.map { ShowsDownloadItem(it.download, this) })
+        }
+    }
+
     init {
         isHidden = false
         isExpanded = true

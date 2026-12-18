@@ -1018,47 +1018,18 @@ class MangaScreenModel(
 
     private suspend fun List<Chapter>.toChapterListItems(manga: Manga): List<ChapterList.Item> {
         val isLocal = manga.isLocal()
-        // Canon rows keep downloads under the serving carrier's dir —
-        // "downloaded" = exists under ANY bound carrier.
-        val isCanonical = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.isCanonicalUrl(manga.url)
-        val carrierSourceIds = if (isCanonical) {
-            eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.workIdFromMangaUrl(manga.url)
-                ?.let { workId ->
-                    runCatching {
-                        workCarriers.forWork(
-                            workId,
-                            eu.kanade.tachiyomi.data.mikodb.WorkIdResolver.MEDIUM_MANGA,
-                        ).carriers
-                    }.getOrNull()
-                }
-                ?.flatMap { it.sourceIds }
-                .orEmpty()
-        } else {
-            emptyList()
-        }
         return map { chapter ->
             val activeDownload = if (isLocal) {
                 null
             } else {
                 downloadManager.getQueuedDownloadOrNull(chapter.id)
             }
-            val downloaded = when {
-                isLocal -> true
-                isCanonical -> carrierSourceIds.any {
-                    downloadManager.isChapterDownloaded(
-                        chapter.name,
-                        chapter.scanlator,
-                        manga.title,
-                        it,
-                    )
-                }
-                else -> downloadManager.isChapterDownloaded(
-                    chapter.name,
-                    chapter.scanlator,
-                    manga.title,
-                    manga.source,
-                )
-            }
+            val downloaded = isLocal || downloadManager.isChapterDownloaded(
+                chapter.name,
+                chapter.scanlator,
+                manga.title,
+                manga.source,
+            )
             val downloadState = when {
                 activeDownload != null -> activeDownload.status
                 downloaded -> MangaDownload.State.DOWNLOADED

@@ -43,8 +43,7 @@ class MangaStorageScreenModel(
             val manga = getLibraries.await().find {
                 it.id == id
             }?.manga ?: return@launchNonCancellable
-            val source = sourceManager.get(manga.source) ?: return@launchNonCancellable
-            downloadManager.deleteManga(manga, source)
+            downloadManager.deleteManga(manga, sourceManager.getOrStub(manga.source))
         }
     }
 }

@@ -1507,7 +1507,8 @@ class NovelReaderScreenModel(
                             saved.itemIndex
                         } else {
                             batchWrapped.indexOfFirst {
-                                it is TextItem.Paragraph && it.chapterId == chapter.id &&
+                                it is TextItem.Paragraph &&
+                                    it.chapterId == chapter.id &&
                                     saved.characterPosition in it.startCharIndex..it.endCharIndex
                             }.coerceAtLeast(0)
                         }
@@ -1598,7 +1599,8 @@ class NovelReaderScreenModel(
                     // the first-batch restore could not map it; now the full
                     // list is parsed, find the paragraph holding that char.
                     val idx = wrappedItems.indexOfFirst {
-                        it is TextItem.Paragraph && it.chapterId == chapter.id &&
+                        it is TextItem.Paragraph &&
+                            it.chapterId == chapter.id &&
                             saved.characterPosition in it.startCharIndex..it.endCharIndex
                     }
                     if (idx > 0) {
@@ -1621,7 +1623,8 @@ class NovelReaderScreenModel(
                         saved.itemIndex
                     } else {
                         wrappedItems.indexOfFirst {
-                            it is TextItem.Paragraph && it.chapterId == chapter.id &&
+                            it is TextItem.Paragraph &&
+                                it.chapterId == chapter.id &&
                                 saved.characterPosition in it.startCharIndex..it.endCharIndex
                         }.coerceAtLeast(0)
                     }
@@ -1923,14 +1926,12 @@ class NovelReaderScreenModel(
                     prefetchedChapterCache.containsKey(chapter.id) ||
                     (
                         _novel.value?.let { novel ->
-                            currentSource?.let { src ->
-                                downloadManager.isChapterDownloaded(
-                                    chapterName = chapter.name,
-                                    chapterScanlator = chapter.scanlator,
-                                    novelTitle = novel.title,
-                                    sourceId = src.id,
-                                )
-                            }
+                            downloadManager.isChapterDownloaded(
+                                chapterName = chapter.name,
+                                chapterScanlator = chapter.scanlator,
+                                novelTitle = novel.title,
+                                sourceId = novel.source,
+                            )
                         } ?: false
                         )
 
@@ -1956,14 +1957,12 @@ class NovelReaderScreenModel(
                     prefetchedChapterCache.containsKey(chapter.id) ||
                     (
                         _novel.value?.let { novel ->
-                            currentSource?.let { src ->
-                                downloadManager.isChapterDownloaded(
-                                    chapterName = chapter.name,
-                                    chapterScanlator = chapter.scanlator,
-                                    novelTitle = novel.title,
-                                    sourceId = src.id,
-                                )
-                            }
+                            downloadManager.isChapterDownloaded(
+                                chapterName = chapter.name,
+                                chapterScanlator = chapter.scanlator,
+                                novelTitle = novel.title,
+                                sourceId = novel.source,
+                            )
                         } ?: false
                         )
 

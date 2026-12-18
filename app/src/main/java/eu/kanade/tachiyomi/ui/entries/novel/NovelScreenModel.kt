@@ -2732,8 +2732,7 @@ class NovelScreenModel(
         // than blanking the icon (UI-SPEC partial-state lift).
         val source = sourceManager.getOrStub(novel.source)
 
-        // Canon rows keep downloads under the serving carrier's dir —
-        // "downloaded" = exists under ANY bound carrier.
+        // Canon rows keep their files under the serving carrier's dir.
         val isCanonical = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.isCanonicalUrl(novel.url)
         val carrierSourceIds = if (isCanonical) {
             eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.workIdFromNovelUrl(novel.url)
@@ -2768,27 +2767,12 @@ class NovelScreenModel(
 
         return map { chapter ->
             val activeDownload = downloadManager.getQueuedDownloadOrNull(chapter.id)
-            val downloaded = if (isCanonical) {
-                // `carrier:{id}:{url}` rows record their own serving
-                // source — an unbound carrier's download still counts.
-                // Mint works with no carrier matrix fall back to a
-                // name-keyed scan of every source dir.
-                val carrierId = eu.kanade.tachiyomi.data.mikodb.CanonicalChapterRouter
-                    .carrierSourceId(chapter.url)
-                downloadManager.isCanonChapterDownloaded(
-                    chapter.name,
-                    chapter.scanlator,
-                    novel.title,
-                    (carrierSourceIds + listOfNotNull(carrierId)).distinct(),
-                )
-            } else {
-                downloadManager.isChapterDownloaded(
-                    chapter.name,
-                    chapter.scanlator,
-                    novel.title,
-                    novel.source,
-                )
-            }
+            val downloaded = downloadManager.isChapterDownloaded(
+                chapter.name,
+                chapter.scanlator,
+                novel.title,
+                novel.source,
+            )
             val downloadState = when {
                 activeDownload != null -> activeDownload.status
                 downloaded -> NovelDownload.State.DOWNLOADED
