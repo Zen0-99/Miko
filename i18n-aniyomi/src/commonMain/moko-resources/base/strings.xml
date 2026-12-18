@@ -531,6 +531,8 @@
     <string name="find_content_provider">Find Content Provider</string>
     <string name="find_provider_searching">Searching…</string>
     <string name="find_provider_none">No installed extension matched this work.</string>
+    <string name="find_provider_failed_chapters">Found on %1$d sources, but chapters failed to load — try again later.</string>
+    <string name="find_provider_failed_episodes">Found on %1$d sources, but episodes failed to load — try again later.</string>
     <string name="find_provider_no_match">No match</string>
     <string name="find_provider_closest">Closest: %1$s</string>
     <string name="find_provider_failed">Couldn’t search this extension</string>

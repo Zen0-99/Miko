@@ -535,6 +535,22 @@ class MangaScreenModel(
             val availableScanlatorsDeferred = async { getAvailableScanlators.await(mangaId) }
             val excludedScanlatorsDeferred = async { getExcludedScanlators.await(mangaId) }
 
+            // Cold opens: paint the entry as soon as the row + source
+            // resolve. Chapter items stream in through the DB subscriber
+            // and the full emit below — awaiting the mapping here is
+            // what held every un-cached entry behind the skeleton.
+            if (mutableState.value !is State.Success) {
+                mutableState.value = State.Success(
+                    manga = manga,
+                    source = sourceDeferred.await(),
+                    isFromSource = isFromSource,
+                    chapters = emptyList(),
+                    availableScanlators = emptySet(),
+                    excludedScanlators = emptySet(),
+                    isRefreshingData = true,
+                )
+            }
+
             val chapters = chaptersDeferred.await()
             flagsDeferred.await()
 
@@ -714,7 +730,10 @@ class MangaScreenModel(
         ) {
             successState?.manga?.let { m ->
                 workCarriers.invalidate(canonicalWorkId)
-                canonicalPipelineRunner.launchManga(canonicalWorkId, m, force = true)
+                // Await the pipeline — it's fire-and-forget internally, so
+                // without join() the refreshing flag would flash off
+                // instantly and the refresh would look like a no-op.
+                canonicalPipelineRunner.launchManga(canonicalWorkId, m, force = true)?.join()
             }
         } else {
             kotlinx.coroutines.coroutineScope {
@@ -2166,7 +2185,12 @@ class MangaScreenModel(
                 dialog = Dialog.FindProvider,
                 providerSearch = (
                     it.providerSearch
-                        ?: eu.kanade.tachiyomi.data.mikodb.ProviderFinder.Search()
+                        // Fresh search: start in "searching" so the
+                        // sheet never flashes the no-match empty state
+                        // before the collector's first emission lands.
+                        ?: eu.kanade.tachiyomi.data.mikodb.ProviderFinder.Search(
+                            searching = true,
+                        )
                     )
                     .copy(recommendations = providerRecommendations()),
             )

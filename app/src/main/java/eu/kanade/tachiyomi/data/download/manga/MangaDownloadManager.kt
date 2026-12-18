@@ -156,8 +156,11 @@ class MangaDownloadManager(
     /**
      * The carrier source holding a canon chapter's downloaded files, if
      * any — canon rows have no single home source, so the check scans
-     * every bound carrier's download dir. Returns null when the chapter
-     * isn't canon or no carrier dir contains it.
+     * every bound carrier's download dir. When the carrier matrix can't
+     * answer (offline bindings fetch, unfetched cache) the scan falls
+     * back to every installed source: downloads are name-keyed, so the
+     * files are still found. Returns null when the chapter isn't canon
+     * or no source dir contains it.
      */
     suspend fun canonDownloadSource(
         chapterName: String,
@@ -166,15 +169,19 @@ class MangaDownloadManager(
     ): HttpSource? {
         val workId = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
             .workIdFromMangaUrl(manga.url) ?: return null
-        val sourceIds = runCatching {
+        val carrierIds = runCatching {
             workCarriers.forWork(
                 workId,
                 eu.kanade.tachiyomi.data.mikodb.WorkIdResolver.MEDIUM_MANGA,
             ).carriers
-        }.getOrNull()?.flatMap { it.sourceIds } ?: return null
-        return sourceIds.firstNotNullOfOrNull { id ->
-            (sourceManager.get(id) as? HttpSource)?.takeIf {
-                cache.isChapterDownloaded(chapterName, chapterScanlator, manga.title, id, true)
+        }.getOrNull()?.flatMap { it.sourceIds }.orEmpty()
+        val carrierSources = carrierIds.mapNotNull { sourceManager.get(it) as? HttpSource }
+        val fallbackSources = (sourceManager.getOnlineSources() + sourceManager.getCatalogueSources())
+            .filterIsInstance<HttpSource>()
+            .filter { src -> carrierSources.none { it.id == src.id } }
+        return (carrierSources + fallbackSources).firstNotNullOfOrNull { src ->
+            src.takeIf {
+                cache.isChapterDownloaded(chapterName, chapterScanlator, manga.title, src.id, true)
             }
         }
     }

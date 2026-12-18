@@ -3,6 +3,7 @@ package eu.kanade.tachiyomi.ui.reader.novel.tts.audiobook
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
@@ -95,8 +96,17 @@ class AudiobookPlaybackService : MediaLibraryService() {
         )
         // -30s/+10s increments: the notification's rewind/forward buttons and
         // AudiobookPlayerController.rewind()/forward() share these (REQ-008).
+        // Audio focus is opt-in in media3 (default: not handled) — without it
+        // Android Auto's head unit may never treat this app as the active
+        // media source; speech content type matches the audiobook payload.
+        val audioAttributes = androidx.media3.common.AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
+            .build()
         val player = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
+            .setHandleAudioBecomingNoisy(true)
             .setSeekBackIncrementMs(REWIND_MS)
             .setSeekForwardIncrementMs(FORWARD_MS)
             .build()

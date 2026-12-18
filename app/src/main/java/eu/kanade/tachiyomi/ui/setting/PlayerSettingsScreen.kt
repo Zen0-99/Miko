@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.Navigator
+import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.more.settings.screen.player.PlayerSettingsMainScreen
 import eu.kanade.presentation.more.settings.screen.player.PlayerSettingsPlayerScreen
@@ -27,6 +28,7 @@ class PlayerSettingsScreen(private val mainSettings: Boolean) : Screen() {
         if (!isTabletUi()) {
             Navigator(
                 screen = PlayerSettingsMainScreen(mainSettings),
+                disposeBehavior = NavigatorDisposeBehavior(disposeSteps = false),
                 content = {
                     val pop: () -> Unit = {
                         if (it.canPop) {
@@ -43,6 +45,7 @@ class PlayerSettingsScreen(private val mainSettings: Boolean) : Screen() {
         } else {
             Navigator(
                 screen = PlayerSettingsPlayerScreen,
+                disposeBehavior = NavigatorDisposeBehavior(disposeSteps = false),
             ) {
                 val insets = WindowInsets.systemBars.only(WindowInsetsSides.Horizontal)
                 TwoPanelBox(

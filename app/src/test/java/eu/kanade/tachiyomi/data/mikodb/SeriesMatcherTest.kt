@@ -187,6 +187,71 @@ class SeriesMatcherTest {
     }
 
     @Test
+    fun `multi-language titles do not veto the work's own name`() {
+        // mk:mb:5911 carries 20+ titles — the English row covers the
+        // candidate fully while romanized "Myeolmang Ihuui Segye" and
+        // native "멸망 이후의 세계" share zero tokens with it. Judging
+        // extras per-title made "after" a spin-off extra on every
+        // provider; the work's own name tripped its own veto.
+        val twatf = SeriesMatcher.Query(
+            titles = listOf(
+                "The World After the Fall",
+                "Myeolmang Ihuui Segye",
+                "멸망 이후의 세계",
+                "The World After the End",
+            ),
+            author = "S-Cynan",
+            year = 2022,
+            type = "manhwa",
+        )
+        val v = matcher.verify(
+            twatf,
+            SeriesMatcher.Candidate(title = "The World After the Fall"),
+        )
+        assertEquals(Decision.ACCEPT, v.decision)
+    }
+
+    @Test
+    fun `multi-language titles do not veto ragnarok subtitle`() {
+        // mk:mb:1252 — "Solo Leveling: Ragnarok" is the work itself;
+        // the Japanese/Korean titles covering nothing must not turn
+        // "ragnarok" into a spin-off marker against its own work.
+        val slr = SeriesMatcher.Query(
+            titles = listOf(
+                "Solo Leveling: Ragnarok",
+                "Na Honjaman Level Up: Ragnarok",
+                "Ore dake Level Up na Ken: Ragnarok",
+                "나 혼자만 레벨업 : 라그나로크",
+            ),
+            year = 2023,
+            type = "manhwa",
+        )
+        val v = matcher.verify(
+            slr,
+            SeriesMatcher.Candidate(title = "Solo Leveling: Ragnarok"),
+        )
+        assertEquals(Decision.ACCEPT, v.decision)
+    }
+
+    @Test
+    fun `multi-language titles still veto a real spinoff`() {
+        // The fix must not blind the marker rule: a candidate that is
+        // genuinely extra relative to EVERY known title still rejects.
+        val slr = SeriesMatcher.Query(
+            titles = listOf(
+                "Solo Leveling: Ragnarok",
+                "Na Honjaman Level Up: Ragnarok",
+            ),
+            type = "manhwa",
+        )
+        val v = matcher.verify(
+            slr,
+            SeriesMatcher.Candidate(title = "Solo Leveling: Ragnarok Gaiden"),
+        )
+        assertEquals(Decision.REJECT, v.decision)
+    }
+
+    @Test
     fun `non-possessive prefix extension still downgraded`() {
         // "Renge to Naruto"-shape guard: prefix extras that aren't a
         // possessive must still fall under the tail rule.

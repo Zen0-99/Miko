@@ -260,7 +260,7 @@ class MainActivity : BaseActivity() {
                         screen = HomeScreen,
                         disposeBehavior = NavigatorDisposeBehavior(
                             disposeNestedNavigators = false,
-                            disposeSteps = true,
+                            disposeSteps = false,
                         ),
                     ) { navigator ->
 

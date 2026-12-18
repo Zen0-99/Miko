@@ -16,6 +16,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import logcat.LogPriority
 import okhttp3.Headers
+import tachiyomi.core.common.preference.PreferenceStore
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.entries.manga.model.Manga
 import tachiyomi.domain.entries.manga.model.MangaUpdate
@@ -57,6 +58,7 @@ class MangaBakaEnrich(
     private val goldenSources: GoldenSources = Injekt.get(),
     private val mangaRepository: MangaRepository = Injekt.get(),
     private val novelRepository: NovelRepository = Injekt.get(),
+    private val preferenceStore: PreferenceStore = Injekt.get(),
 ) {
 
     // ---------- public API ----------
@@ -67,9 +69,11 @@ class MangaBakaEnrich(
         clearTypeSeed(manga)
         // A bare entry means an earlier enrich tagged the work but its
         // entry write never landed (dupe row, transient update failure)
-        // — the tag must not gate the fetch that repairs it.
+        // — the tag must not gate the fetch that repairs it. The repair
+        // is throttled: a work MangaBaka genuinely lacks data for would
+        // otherwise refetch live on every open forever.
         val bare = manga.description.isNullOrBlank() || manga.thumbnailUrl.isNullOrBlank()
-        val detail = fetchDetail(workId, force = bare) ?: return false
+        val detail = fetchDetail(workId, force = bareRefetchDue(workId, bare)) ?: return false
         // Don't downgrade a recognized hi-res/custom cover to the
         // MangaBaka art — the resolver upgrades to original-resolution
         // provider covers and enrichment must not stomp them.
@@ -106,7 +110,7 @@ class MangaBakaEnrich(
     suspend fun run(workId: String, novel: Novel): Boolean {
         clearTypeSeed(novel)
         val bare = novel.description.isNullOrBlank() || novel.thumbnailUrl.isNullOrBlank()
-        val detail = fetchDetail(workId, force = bare) ?: return false
+        val detail = fetchDetail(workId, force = bareRefetchDue(workId, bare)) ?: return false
         val keepCover = novel.hasCustomCover() ||
             eu.kanade.tachiyomi.data.cover.HiResCoverResolver
                 .isPreferredCoverUrl(novel.thumbnailUrl)
@@ -156,6 +160,21 @@ class MangaBakaEnrich(
                 novelRepository.updateNovel(NovelUpdate(id = novel.id, genre = emptyList()))
             }
         }
+    }
+
+    /**
+     * The bare-entry repair fetch bypasses the once-tag, but only once
+     * per [BARE_REFETCH_INTERVAL_MS] per work — MangaBaka legitimately
+     * lacks description/cover for some works, and an unbounded repair
+     * turns every detail open into a live fetch.
+     */
+    private fun bareRefetchDue(workId: String, bare: Boolean): Boolean {
+        if (!bare) return false
+        val pref = preferenceStore.getLong("miko_mb_bare_refetch_$workId", 0L)
+        val now = System.currentTimeMillis()
+        if (now - pref.get() < BARE_REFETCH_INTERVAL_MS) return false
+        pref.set(now)
+        return true
     }
 
     // ---------- fetch ----------
@@ -317,6 +336,8 @@ class MangaBakaEnrich(
          *  Bumped to v2 — rows enriched under v1 carried the x250 proxy
          *  cover and lowercase genres, so they re-fetch once. */
         internal const val RESOLUTION_MB_DETAIL = "mb_detail_v2"
+
+        private const val BARE_REFETCH_INTERVAL_MS = 7L * 24 * 60 * 60 * 1000
 
         /** Taxonomy words that are kinds, not genres — the materialize
          *  seed artifact that [clearTypeSeed] removes. */

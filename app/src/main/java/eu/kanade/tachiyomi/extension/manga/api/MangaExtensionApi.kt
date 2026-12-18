@@ -41,27 +41,46 @@ internal class MangaExtensionApi {
         preferenceStore.getLong("last_ext_check", 0)
     }
 
-    suspend fun findExtensions(): List<MangaExtension.Available> {
+    /** Repo-index fetch outcome — [reposFetched] counts repos whose index
+     *  actually loaded, so callers can tell "no extensions published" from
+     *  "every repo unreachable" (the latter must not wipe cached state). */
+    data class FindResult(
+        val extensions: List<MangaExtension.Available>,
+        val reposFetched: Int,
+        val reposTotal: Int,
+    )
+
+    private data class RepoFetch(
+        val extensions: List<MangaExtension.Available>,
+        val fetched: Boolean,
+    )
+
+    suspend fun findExtensions(): FindResult {
         return withIOContext {
-            getExtensionRepo.getAll()
+            val repos = getExtensionRepo.getAll()
+            val results = repos
                 .map { async { getExtensions(it) } }
                 .awaitAll()
-                .flatten()
+            FindResult(
+                extensions = results.flatMap { it.extensions },
+                reposFetched = results.count { it.fetched },
+                reposTotal = repos.size,
+            )
         }
     }
 
-    private suspend fun getExtensions(extRepo: ExtensionRepo): List<MangaExtension.Available> {
+    private suspend fun getExtensions(extRepo: ExtensionRepo): RepoFetch {
         val repoBaseUrl = extRepo.baseUrl
         return try {
             // Best-effort: repos shipping a miko.json sidecar (MikoDB) sync the
             // identity DB + binding metadata here. No-op for ordinary repos.
             mikoDbManager.trySync(repoBaseUrl)
             val entries = extensionRepoService.fetchExtensionIndex(repoBaseUrl)
-                ?: return emptyList()
-            entries.toMangaExtensions()
+                ?: return RepoFetch(emptyList(), fetched = false)
+            RepoFetch(entries.toMangaExtensions(), fetched = true)
         } catch (e: Throwable) {
             logcat(LogPriority.ERROR, e) { "Failed to get extensions from $repoBaseUrl" }
-            emptyList()
+            RepoFetch(emptyList(), fetched = false)
         }
     }
 
@@ -121,11 +140,13 @@ internal class MangaExtensionApi {
         // Update extension repo details
         updateExtensionRepo.awaitAll()
 
-        val extensions = if (fromAvailableExtensionList) {
-            extensionManager.availableExtensionsFlow.value
+        val fresh = if (fromAvailableExtensionList) {
+            null
         } else {
             findExtensions().also { lastExtCheck.set(Instant.now().toEpochMilli()) }
         }
+        val extensions = fresh?.extensions
+            ?: extensionManager.availableExtensionsFlow.value
 
         val installedExtensions = MangaExtensionLoader.loadMangaExtensions(context)
             .filterIsInstance<MangaLoadResult.Success>()
@@ -141,6 +162,15 @@ internal class MangaExtensionApi {
             if (hasUpdate) {
                 extensionsWithUpdate.add(installedExt)
             }
+        }
+
+        // Feed the fetched snapshot into the manager so the installed
+        // list's hasUpdate flags — and therefore the extensions screen's
+        // "updates pending" section — agree with this notification.
+        // Skipped when every repo failed: an empty snapshot would wipe
+        // the last good state.
+        if (fresh != null && fresh.reposFetched > 0) {
+            extensionManager.applyAvailableExtensions(fresh.extensions)
         }
 
         if (extensionsWithUpdate.isNotEmpty()) {

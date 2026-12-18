@@ -217,7 +217,16 @@ class ShowsScreen(
         // skeleton then crossfades out over the real screen instead of
         // the ghost bars popping off in a single frame.
         val mountNanos = remember { System.nanoTime() }
-        var firstSuccessNanos by remember { mutableLongStateOf(-1L) }
+        // Seed at mount when the state is already Success (retained model
+        // or warm-start) — the LaunchedEffect below only runs after the
+        // first frame, and on a busy transition that dispatch alone can
+        // exceed SKELETON_LATE_ARRIVAL_MS, flipping earlySuccess false and
+        // painting the skeleton over an already-loaded screen on pop.
+        var firstSuccessNanos by remember {
+            mutableLongStateOf(
+                if (state is ShowsScreenModel.State.Success) System.nanoTime() else -1L,
+            )
+        }
         LaunchedEffect(state is ShowsScreenModel.State.Success) {
             if (state is ShowsScreenModel.State.Success && firstSuccessNanos < 0L) {
                 firstSuccessNanos = System.nanoTime()

@@ -250,7 +250,7 @@ fun EntryChapterCarouselCard(
                                     // clickable so the tap target grows past
                                     // the glyphs.
                                     m.clickableNoIndication(onClick = onCarrierNoteClick)
-                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
                                 } else {
                                     m
                                 }

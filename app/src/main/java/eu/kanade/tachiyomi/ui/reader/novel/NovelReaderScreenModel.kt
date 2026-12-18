@@ -1500,12 +1500,23 @@ class NovelReaderScreenModel(
                     // Restore saved scroll position after the initial batch is shown.
                     val saved = positionTracker.loadSavedPosition(chapter)
                     if (saved != null && (saved.characterPosition > 0 || saved.itemIndex > 0)) {
+                        // Plain charPos writes (e.g. audiobook listened
+                        // progress) carry no itemIndex — derive the item
+                        // holding that character, if this batch has it.
+                        val restoreIndex = if (saved.itemIndex > 0) {
+                            saved.itemIndex
+                        } else {
+                            batchWrapped.indexOfFirst {
+                                it is TextItem.Paragraph && it.chapterId == chapter.id &&
+                                    saved.characterPosition in it.startCharIndex..it.endCharIndex
+                            }.coerceAtLeast(0)
+                        }
                         android.util.Log.d(
                             "NovelReader",
-                            "loadChapter: restoring scroll pos (progressive) itemIndex=${saved.itemIndex} pixelOffset=${saved.pixelOffset}",
+                            "loadChapter: restoring scroll pos (progressive) itemIndex=$restoreIndex pixelOffset=${saved.pixelOffset}",
                         )
                         positionTracker.startReadingSession(saved.characterPosition)
-                        pendingScrollRestore = Pair(saved.itemIndex, saved.pixelOffset)
+                        pendingScrollRestore = Pair(restoreIndex, saved.pixelOffset)
                     } else {
                         positionTracker.startReadingSession(0)
                     }
@@ -1582,6 +1593,17 @@ class NovelReaderScreenModel(
                         "loadChapter: re-setting pendingScrollRestore for full list (index=${saved.itemIndex})",
                     )
                     pendingScrollRestore = Pair(saved.itemIndex, saved.pixelOffset)
+                } else if (saved != null && saved.characterPosition > 0) {
+                    // Plain charPos write (audiobook listened progress) —
+                    // the first-batch restore could not map it; now the full
+                    // list is parsed, find the paragraph holding that char.
+                    val idx = wrappedItems.indexOfFirst {
+                        it is TextItem.Paragraph && it.chapterId == chapter.id &&
+                            saved.characterPosition in it.startCharIndex..it.endCharIndex
+                    }
+                    if (idx > 0) {
+                        pendingScrollRestore = Pair(idx, saved.pixelOffset)
+                    }
                 }
                 _contentItems.value = wrappedItems
             } else {
@@ -1595,12 +1617,20 @@ class NovelReaderScreenModel(
                 // Restore saved scroll position for this chapter.
                 val saved = positionTracker.loadSavedPosition(chapter)
                 if (saved != null && (saved.characterPosition > 0 || saved.itemIndex > 0)) {
+                    val restoreIndex = if (saved.itemIndex > 0) {
+                        saved.itemIndex
+                    } else {
+                        wrappedItems.indexOfFirst {
+                            it is TextItem.Paragraph && it.chapterId == chapter.id &&
+                                saved.characterPosition in it.startCharIndex..it.endCharIndex
+                        }.coerceAtLeast(0)
+                    }
                     android.util.Log.d(
                         "NovelReader",
-                        "loadChapter: restoring scroll pos itemIndex=${saved.itemIndex} pixelOffset=${saved.pixelOffset} charPos=${saved.characterPosition}",
+                        "loadChapter: restoring scroll pos itemIndex=$restoreIndex pixelOffset=${saved.pixelOffset} charPos=${saved.characterPosition}",
                     )
                     positionTracker.startReadingSession(saved.characterPosition)
-                    pendingScrollRestore = Pair(saved.itemIndex, saved.pixelOffset)
+                    pendingScrollRestore = Pair(restoreIndex, saved.pixelOffset)
                 } else {
                     android.util.Log.d("NovelReader", "loadChapter: no saved position, starting at 0")
                     positionTracker.startReadingSession(0)

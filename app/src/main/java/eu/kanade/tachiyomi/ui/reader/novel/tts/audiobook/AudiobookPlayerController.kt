@@ -117,6 +117,7 @@ class AudiobookPlayerController(
     private val workCarriers: eu.kanade.tachiyomi.data.mikodb.WorkCarriers = Injekt.get(),
     private val setNovelReadStatus: SetNovelReadStatus = Injekt.get(),
     private val setNovelReadingPosition: SetNovelReadingPosition = Injekt.get(),
+    private val updateNovelChapter: tachiyomi.domain.items.chapter.interactor.UpdateNovelChapter = Injekt.get(),
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -138,6 +139,11 @@ class AudiobookPlayerController(
     /** Session peak of the listened char offset per chapter — never write
      * a `lastCharRead` below this or the chapter's recorded position. */
     private val listenedCharPeak = mutableMapOf<Long, Long>()
+
+    /** Chapters whose `totalCharCount` we seeded from the manifest this
+     * session — only written once so a later reader-open's exact count
+     * (which includes span-rendered text the manifest approximates) wins. */
+    private val totalCharSeeded = mutableSetOf<Long>()
     private var tickerJob: Job? = null
     private var lastResumeWriteMs = 0L
 
@@ -1080,7 +1086,21 @@ class AudiobookPlayerController(
         val paragraphs = state.value.paragraphs
         if (offsets.isEmpty() || paragraphs.isEmpty()) return
         val activeIndex = offsets.indexOfLast { it <= positionMs }.coerceAtLeast(0)
-        val charPos = paragraphs.take(activeIndex).sumOf { it.length }.toLong()
+        val paraStart = paragraphs.take(activeIndex).sumOf { it.length }.toLong()
+        // Interpolate inside the active paragraph — boundary-only writes
+        // quantize progress to whole paragraphs, which reads as stuck on
+        // long ones. The reader's char index concatenates rendered
+        // paragraphs with no separators (parseHtmlToParagraphs), matching
+        // the manifest's paragraphTexts.
+        val paraLen = paragraphs.getOrNull(activeIndex)?.length ?: 0
+        val paraStartMs = offsets[activeIndex]
+        val paraEndMs = offsets.getOrNull(activeIndex + 1) ?: state.value.durationMs
+        val frac = if (paraLen > 0 && paraEndMs > paraStartMs) {
+            ((positionMs - paraStartMs).toFloat() / (paraEndMs - paraStartMs)).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        val charPos = paraStart + (paraLen * frac).toLong()
         if (charPos <= 0) return
         val chapter = playlistChapters[chapterId] ?: return
         val floor = maxOf(
@@ -1089,11 +1109,27 @@ class AudiobookPlayerController(
         )
         if (charPos <= floor) return
         listenedCharPeak[chapterId] = charPos
+        // Audio-first chapters never open the text reader, so char_count
+        // stays 0 and the detail screen's readProgress gate
+        // (`totalCharCount > 0`) hides the % even though lastCharRead is
+        // advancing. Seed it from the manifest's total on the first write.
+        val seedTotal = chapter.totalCharCount <= 0 && totalCharSeeded.add(chapterId)
         scope.launch(Dispatchers.IO) {
-            runCatching { setNovelReadingPosition.await(chapterId, charPos) }
-                .onFailure {
-                    logcat(LogPriority.WARN) { "Audiobook: char-pos write failed for ch$chapterId: ${it.message}" }
+            runCatching {
+                if (seedTotal) {
+                    updateNovelChapter.await(
+                        tachiyomi.domain.items.chapter.model.NovelChapterUpdate(
+                            id = chapterId,
+                            lastCharRead = charPos,
+                            totalCharCount = paragraphs.sumOf { it.length }.toLong(),
+                        ),
+                    )
+                } else {
+                    setNovelReadingPosition.await(chapterId, charPos)
                 }
+            }.onFailure {
+                logcat(LogPriority.WARN) { "Audiobook: char-pos write failed for ch$chapterId: ${it.message}" }
+            }
         }
     }
 

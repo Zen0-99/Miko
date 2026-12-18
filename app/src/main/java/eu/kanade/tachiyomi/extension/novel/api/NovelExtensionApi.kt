@@ -39,21 +39,39 @@ internal class NovelExtensionApi {
         preferenceStore.getLong("last_novel_ext_check", 0)
     }
 
-    suspend fun findExtensions(): List<NovelExtension.Available> {
+    /** Repo-index fetch outcome — [reposFetched] counts repos whose index
+     *  actually loaded, so callers can tell "no extensions published" from
+     *  "every repo unreachable" (the latter must not wipe cached state). */
+    data class FindResult(
+        val extensions: List<NovelExtension.Available>,
+        val reposFetched: Int,
+        val reposTotal: Int,
+    )
+
+    private data class RepoFetch(
+        val extensions: List<NovelExtension.Available>,
+        val fetched: Boolean,
+    )
+
+    suspend fun findExtensions(): FindResult {
         return withIOContext {
             val repos = getExtensionRepo.getAll()
             android.util.Log.i("NovelExtApi", "findExtensions: fetching from ${repos.size} repo(s)")
             repos.forEach { repo ->
                 android.util.Log.i("NovelExtApi", "  repo: ${repo.baseUrl}")
             }
-            repos
+            val results = repos
                 .map { async { getExtensions(it) } }
                 .awaitAll()
-                .flatten()
+            FindResult(
+                extensions = results.flatMap { it.extensions },
+                reposFetched = results.count { it.fetched },
+                reposTotal = repos.size,
+            )
         }
     }
 
-    private suspend fun getExtensions(extRepo: ExtensionRepo): List<NovelExtension.Available> {
+    private suspend fun getExtensions(extRepo: ExtensionRepo): RepoFetch {
         val repoBaseUrl = extRepo.baseUrl
         return try {
             // Best-effort: repos shipping a miko.json sidecar (MikoDB) sync the
@@ -66,7 +84,7 @@ internal class NovelExtensionApi {
                         "NovelExtApi",
                         "getExtensions: fetchExtensionIndex returned null for $repoBaseUrl",
                     )
-                    return emptyList()
+                    return RepoFetch(emptyList(), fetched = false)
                 }
             android.util.Log.i("NovelExtApi", "getExtensions: got ${entries.size} entries from $repoBaseUrl")
             val extensions = entries.toNovelExtensions()
@@ -77,10 +95,10 @@ internal class NovelExtensionApi {
                     "  available: ${ext.name} v${ext.versionName} (code ${ext.versionCode}) pkg=${ext.pkgName}",
                 )
             }
-            extensions
+            RepoFetch(extensions, fetched = true)
         } catch (e: Throwable) {
             android.util.Log.e("NovelExtApi", "Failed to get novel extensions from $repoBaseUrl", e)
-            emptyList()
+            RepoFetch(emptyList(), fetched = false)
         }
     }
 
@@ -141,11 +159,13 @@ internal class NovelExtensionApi {
 
         updateExtensionRepo.awaitAll()
 
-        val extensions = if (fromAvailableExtensionList) {
-            extensionManager.availableExtensionsFlow.value
+        val fresh = if (fromAvailableExtensionList) {
+            null
         } else {
             findExtensions().also { lastExtCheck.set(Instant.now().toEpochMilli()) }
         }
+        val extensions = fresh?.extensions
+            ?: extensionManager.availableExtensionsFlow.value
 
         val installedExtensions = NovelExtensionLoader.loadExtensions(context)
             .filterIsInstance<NovelLoadResult.Success>()
@@ -161,6 +181,15 @@ internal class NovelExtensionApi {
             if (hasUpdate) {
                 extensionsWithUpdate.add(installedExt)
             }
+        }
+
+        // Feed the fetched snapshot into the manager so the installed
+        // list's hasUpdate flags — and therefore the extensions screen's
+        // "updates pending" section — agree with this notification.
+        // Skipped when every repo failed: an empty snapshot would wipe
+        // the last good state.
+        if (fresh != null && fresh.reposFetched > 0) {
+            extensionManager.applyAvailableExtensions(fresh.extensions)
         }
 
         if (extensionsWithUpdate.isNotEmpty()) {

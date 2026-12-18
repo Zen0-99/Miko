@@ -79,10 +79,12 @@ class CanonicalChapterRouter(
      *  Process-scoped. */
     private val expansions = ConcurrentHashMap<String, Map<Int, String>>()
 
-    /** Keys already attempted — includes failures, so a disqualified
-     *  carrier isn't re-probed every chapter (ConcurrentHashMap can't
-     *  hold null values). */
-    private val expansionTried = ConcurrentHashMap.newKeySet<String>()
+    /** Keys already attempted → attempt timestamp. Includes failures so
+     *  a disqualified carrier isn't re-probed every chapter, but entries
+     *  expire after [RESOLVE_CACHE_TTL_MS] — a transient carrier outage
+     *  (site 500, CF challenge) must not poison reads until process
+     *  death. */
+    private val expansionTried = ConcurrentHashMap<String, Long>()
 
     /** Fingerprints currently being reported — dedupe concurrent posts. */
     private val alignPending = ConcurrentHashMap.newKeySet<String>()
@@ -346,8 +348,15 @@ class CanonicalChapterRouter(
         }
 
         return matrix.readable.mapNotNull { carrier ->
-            val map = expansionFor(workId, carrier, canon, medium) ?: return@mapNotNull null
-            val url = map[seq] ?: return@mapNotNull null
+            val map = expansionFor(workId, carrier, canon, medium)
+            // Bind miss → number-match fallback. Canon maps can be
+            // partial (built while a carrier served a truncated chapter
+            // list, or a feed dropped rows) — the seq the local row
+            // references may have no canon row to bind onto, but the
+            // carrier's own list can still be matched by parsed number.
+            val url = map?.get(seq)
+                ?: directChapterUrlFor(workId, carrier, seq, medium, numberHint)
+                ?: return@mapNotNull null
             val sourceId = carrier.sourceIds.firstOrNull(isInstalled) ?: return@mapNotNull null
             Candidate(sourceId, carrier.pkgName, carrier.tier, url)
         }.sortedWith(candidateOrder(workId, seq))
@@ -355,10 +364,13 @@ class CanonicalChapterRouter(
 
     // ---------- canon-empty degraded expansion ----------
 
-    /** `workId|pkgName|seq` → carrier chapter url. "" sentinel = tried, no
-     *  match (ConcurrentHashMap can't hold nulls). */
+    /** `workId|pkgName|target` → carrier chapter url. "" sentinel = tried,
+     *  no match (ConcurrentHashMap can't hold nulls). */
     private val directUrls = ConcurrentHashMap<String, String>()
-    private val directTried = ConcurrentHashMap.newKeySet<String>()
+
+    /** `workId|pkgName|target` → attempt timestamp. Same TTL semantics
+     *  as [expansionTried]. */
+    private val directTried = ConcurrentHashMap<String, Long>()
 
     /**
      * Canon-empty per-carrier chapter url — the same identity and
@@ -377,7 +389,11 @@ class CanonicalChapterRouter(
     ): String? {
         val target = numberHint ?: seq.toDouble()
         val key = "$workId|${carrier.pkgName}|$target"
-        if (directTried.add(key)) {
+        val triedAt = directTried[key]
+        if (triedAt == null ||
+            System.currentTimeMillis() - triedAt > RESOLVE_CACHE_TTL_MS
+        ) {
+            directTried[key] = System.currentTimeMillis()
             val url = runCatching { fetchDirectChapterUrl(workId, carrier, target, medium) }
                 .onFailure { logcat { "canonRouter direct $key: ${it.message}" } }
                 .getOrNull()
@@ -460,7 +476,11 @@ class CanonicalChapterRouter(
         medium: String,
     ): Map<Int, String>? {
         val key = "$workId|${carrier.pkgName}"
-        if (expansionTried.add(key)) {
+        val triedAt = expansionTried[key]
+        if (triedAt == null ||
+            System.currentTimeMillis() - triedAt > RESOLVE_CACHE_TTL_MS
+        ) {
+            expansionTried[key] = System.currentTimeMillis()
             val map = runCatching { buildExpansion(workId, carrier, canon, medium) }
                 .onFailure { logcat { "canonRouter expansion $key: ${it.message}" } }
                 .getOrNull()
@@ -749,6 +769,11 @@ class CanonicalChapterRouter(
     }
 
     companion object {
+        /** Carrier-resolution caches live at most this long — long enough
+         *  to avoid re-probing per chapter, short enough that a recovered
+         *  carrier serves again without an app restart. */
+        private const val RESOLVE_CACHE_TTL_MS = 15L * 60 * 1000
+
         fun isCanonUrl(url: String) = url.startsWith("canon:")
 
         /** `canon:{workId}:{seq}` → seq. */

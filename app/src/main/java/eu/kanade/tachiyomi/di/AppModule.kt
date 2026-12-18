@@ -452,8 +452,10 @@ class AppModule(val app: Application) : InjektModule {
         }
 
         // --- JS novel plugin runtime wiring ---
-        // Storage for plugin scripts and custom assets
-        addSingletonFactory {
+        // Storage for plugin scripts and custom assets — must bind the
+        // interface type: consumers inject NovelPluginStorage, not the
+        // Default impl, and untyped inference registers the concrete class.
+        addSingletonFactory<tachiyomi.data.extension.novel.NovelPluginStorage> {
             tachiyomi.data.extension.novel.DefaultNovelPluginStorage(
                 java.io.File(app.filesDir, "novel_plugins").absolutePath,
             )

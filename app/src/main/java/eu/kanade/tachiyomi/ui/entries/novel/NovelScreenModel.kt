@@ -431,8 +431,9 @@ class NovelScreenModel(
         // instead of flashing the spinner — the flows below overwrite every
         // field within a frame anyway. Cleared dialogs/refresh flags.
         lastSuccess[novelId]?.let {
+            logcat(LogPriority.WARN) { "SKELDBG warm-start HIT novel=$novelId" }
             mutableState.value = it.copy(dialog = null, isRefreshingData = false)
-        }
+        } ?: logcat(LogPriority.WARN) { "SKELDBG warm-start MISS novel=$novelId" }
         screenModelScope.launch {
             state.collect { s ->
                 if (s is State.Success) {
@@ -518,6 +519,21 @@ class NovelScreenModel(
                 if (!novel.favorite && novel.chapterFlags == 0L) {
                     setNovelDefaultChapterFlags.await(novel)
                 }
+            }
+
+            // Cold opens: paint the entry as soon as the row + source
+            // resolve. Chapter items (per-chapter download/audio state)
+            // stream in through the DB subscriber and the full emit
+            // below — awaiting the mapping here is what held every
+            // un-cached entry behind the skeleton.
+            if (mutableState.value !is State.Success) {
+                mutableState.value = State.Success(
+                    novel = novel,
+                    source = sourceDeferred.await(),
+                    isFromSource = isFromSource,
+                    chapters = emptyList(),
+                    isRefreshingData = true,
+                )
             }
 
             val chapters = chaptersDeferred.await()
@@ -877,7 +893,10 @@ class NovelScreenModel(
                 .workIdFromNovelUrl(state.novel.url)
             if (workId != null) {
                 workCarriers.invalidate(workId)
-                canonicalPipelineRunner.launchNovel(workId, state.novel, force = true)
+                // Await the pipeline — it's fire-and-forget internally, so
+                // without join() the refreshing flag would flash off
+                // instantly and the refresh would look like a no-op.
+                canonicalPipelineRunner.launchNovel(workId, state.novel, force = true)?.join()
                 loadCarriers(workId)
             } else {
                 kotlinx.coroutines.coroutineScope {
@@ -1744,7 +1763,9 @@ class NovelScreenModel(
                 dialog = Dialog.FindProvider,
                 providerSearch = (
                     it.providerSearch
-                        ?: eu.kanade.tachiyomi.data.mikodb.ProviderFinder.Search()
+                        ?: eu.kanade.tachiyomi.data.mikodb.ProviderFinder.Search(
+                            searching = true,
+                        )
                     )
                     .copy(recommendations = providerRecommendations()),
             )
@@ -2750,16 +2771,16 @@ class NovelScreenModel(
             val downloaded = if (isCanonical) {
                 // `carrier:{id}:{url}` rows record their own serving
                 // source — an unbound carrier's download still counts.
+                // Mint works with no carrier matrix fall back to a
+                // name-keyed scan of every source dir.
                 val carrierId = eu.kanade.tachiyomi.data.mikodb.CanonicalChapterRouter
                     .carrierSourceId(chapter.url)
-                (carrierSourceIds + listOfNotNull(carrierId)).distinct().any {
-                    downloadManager.isChapterDownloaded(
-                        chapter.name,
-                        chapter.scanlator,
-                        novel.title,
-                        it,
-                    )
-                }
+                downloadManager.isCanonChapterDownloaded(
+                    chapter.name,
+                    chapter.scanlator,
+                    novel.title,
+                    (carrierSourceIds + listOfNotNull(carrierId)).distinct(),
+                )
             } else {
                 downloadManager.isChapterDownloaded(
                     chapter.name,

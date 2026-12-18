@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import cafe.adriel.voyager.navigator.LocalNavigator
 import cafe.adriel.voyager.navigator.Navigator
+import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
 import cafe.adriel.voyager.navigator.currentOrThrow
 import eu.kanade.presentation.achievement.screen.AchievementScreenVoyager
 import eu.kanade.presentation.more.settings.screen.SettingsAppearanceScreen
@@ -42,6 +43,7 @@ class SettingsScreen(
                     Destination.Achievements.id -> AchievementScreenVoyager
                     else -> SettingsMainScreen
                 },
+                disposeBehavior = NavigatorDisposeBehavior(disposeSteps = false),
                 content = {
                     val pop: () -> Unit = {
                         if (it.canPop) {
@@ -64,6 +66,7 @@ class SettingsScreen(
                     Destination.Achievements.id -> AchievementScreenVoyager
                     else -> SettingsAppearanceScreen
                 },
+                disposeBehavior = NavigatorDisposeBehavior(disposeSteps = false),
             ) {
                 val insets = WindowInsets.systemBars.only(WindowInsetsSides.Horizontal)
                 TwoPanelBox(

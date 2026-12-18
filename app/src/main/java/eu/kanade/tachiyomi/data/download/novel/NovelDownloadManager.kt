@@ -110,7 +110,10 @@ class NovelDownloadManager(
     /**
      * The carrier source holding a canon chapter's downloaded text, if
      * any — canon rows have no single home source, so the check scans
-     * every bound carrier's download dir.
+     * every bound carrier's download dir. When the carrier matrix can't
+     * answer (offline bindings fetch, unfetched cache, or a local `mk:m:`
+     * mint the server never mapped) the scan falls back to every installed
+     * source: downloads are name-keyed, so the files are still found.
      */
     suspend fun canonDownloadSource(
         chapterName: String,
@@ -119,16 +122,34 @@ class NovelDownloadManager(
     ): NovelSource? {
         val workId = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
             .workIdFromNovelUrl(novel.url) ?: return null
-        val sourceIds = runCatching {
+        val carrierIds = runCatching {
             workCarriers.forWork(workId, eu.kanade.tachiyomi.data.mikodb.WorkIdResolver.MEDIUM_BOOKS)
                 .carriers
-        }.getOrNull()?.flatMap { it.sourceIds } ?: return null
-        return sourceIds.firstNotNullOfOrNull { id ->
-            sourceManager.get(id)
-                ?.takeIf {
-                    cache.isChapterDownloaded(chapterName, chapterScanlator, novel.title, id, true)
-                }
+        }.getOrNull()?.flatMap { it.sourceIds }.orEmpty()
+        val carrierSources = carrierIds.mapNotNull { sourceManager.get(it) }
+        val fallbackSources = (sourceManager.getOnlineSources() + sourceManager.getCatalogueSources())
+            .filter { src -> carrierSources.none { it.id == src.id } }
+        return (carrierSources + fallbackSources).firstNotNullOfOrNull { src ->
+            src.takeIf {
+                cache.isChapterDownloaded(chapterName, chapterScanlator, novel.title, src.id, true)
+            }
         }
+    }
+
+    /**
+     * Downloaded check for canon chapter rows: bound/carrier source ids
+     * first, then every source dir — a `mk:` mint with no carrier matrix
+     * still resolves the on-disk file by name.
+     */
+    fun isCanonChapterDownloaded(
+        chapterName: String,
+        chapterScanlator: String?,
+        novelTitle: String,
+        sourceIds: List<Long>,
+    ): Boolean {
+        return sourceIds.any {
+            cache.isChapterDownloaded(chapterName, chapterScanlator, novelTitle, it, false)
+        } || cache.isChapterDownloadedAnySource(chapterName, chapterScanlator, novelTitle)
     }
 
     /** Serving source for a `carrier:{id}:{url}` chapter row, when the
@@ -168,7 +189,17 @@ class NovelDownloadManager(
     }
 
     fun getDownloadCount(novel: Novel): Int {
-        return cache.getDownloadCount(novel)
+        val count = cache.getDownloadCount(novel)
+        // Canon rows live under the stub source (id 0) — their files sit
+        // in whichever carrier dir downloaded them, so fall back to a
+        // name-keyed scan across all source dirs.
+        return if (count > 0 ||
+            !eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.isCanonicalUrl(novel.url)
+        ) {
+            count
+        } else {
+            cache.getDownloadCountAnySource(novel.title)
+        }
     }
 
     fun getDownloadSize(): Long {

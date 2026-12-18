@@ -670,13 +670,25 @@ class NovelLibraryScreenModel(
                     .sortedBy { it.sourceOrder }
                     .filter { !it.read }
                     .filterNot { chapter ->
-                        downloadManager.getQueuedDownloadOrNull(chapter.id) != null ||
+                        val isDownloaded = if (
+                            eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog
+                                .isCanonicalUrl(novel.url)
+                        ) {
+                            downloadManager.isCanonChapterDownloaded(
+                                chapter.name,
+                                chapter.scanlator,
+                                novel.title,
+                                emptyList(),
+                            )
+                        } else {
                             downloadManager.isChapterDownloaded(
                                 chapter.name,
                                 chapter.scanlator,
                                 novel.title,
                                 novel.source,
                             )
+                        }
+                        downloadManager.getQueuedDownloadOrNull(chapter.id) != null || isDownloaded
                     }
                     .let { if (amount != null) it.take(amount) else it }
                 downloadManager.downloadChapters(novel, toDownload)

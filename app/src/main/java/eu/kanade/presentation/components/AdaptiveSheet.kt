@@ -21,6 +21,7 @@ import cafe.adriel.voyager.core.annotation.InternalVoyagerApi
 import cafe.adriel.voyager.core.lifecycle.DisposableEffectIgnoringConfiguration
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.Navigator
+import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
 import eu.kanade.presentation.util.ScreenTransition
 import eu.kanade.presentation.util.isTabletUi
 import eu.kanade.tachiyomi.data.library.LibraryUpdateProgressBus
@@ -38,7 +39,25 @@ fun NavigatorAdaptiveSheet(
 ) {
     Navigator(
         screen = screen,
+        disposeBehavior = NavigatorDisposeBehavior(disposeSteps = false),
         content = { sheetNavigator ->
+            // Make sure screens are disposed no matter what. This effect
+            // must be remembered BEFORE the sheet: onDispose callbacks
+            // forget in reverse composition order, so a later-remembered
+            // effect would destroy the screen's lifecycle registry before
+            // the sheet dialog's window detaches — and the dialog's own
+            // lifecycle emission then crashes on an already-DESTROYED
+            // registry (voyager emits ON_PAUSE unconditionally).
+            if (sheetNavigator.parent?.disposeBehavior?.disposeNestedNavigators == false) {
+                DisposableEffectIgnoringConfiguration {
+                    onDispose {
+                        sheetNavigator.items
+                            .asReversed()
+                            .forEach(sheetNavigator::dispose)
+                    }
+                }
+            }
+
             AdaptiveSheet(
                 enableSwipeDismiss = enableSwipeDismiss(sheetNavigator),
                 containerColor = containerColor,
@@ -59,17 +78,6 @@ fun NavigatorAdaptiveSheet(
                     enabled = sheetNavigator.size > 1,
                     onBack = sheetNavigator::pop,
                 )
-            }
-
-            // Make sure screens are disposed no matter what
-            if (sheetNavigator.parent?.disposeBehavior?.disposeNestedNavigators == false) {
-                DisposableEffectIgnoringConfiguration {
-                    onDispose {
-                        sheetNavigator.items
-                            .asReversed()
-                            .forEach(sheetNavigator::dispose)
-                    }
-                }
             }
         },
     )

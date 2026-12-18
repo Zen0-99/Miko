@@ -62,6 +62,7 @@ import coil3.request.crossfade
 import eu.kanade.presentation.browse.components.ExtensionIcon
 import eu.kanade.tachiyomi.data.mikodb.ProviderFinder
 import eu.kanade.tachiyomi.data.mikodb.ProviderFinder.RecommendedExtension
+import eu.kanade.tachiyomi.data.mikodb.WorkIdResolver
 import eu.kanade.tachiyomi.extension.InstallStep
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
@@ -128,7 +129,7 @@ fun FindProviderDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(4.dp)
+                        .padding(start = 4.dp, top = 4.dp, end = 4.dp, bottom = 16.dp)
                         .navigationBarsPadding(),
                 ) {
                     // X on the left — dismiss without minting anything.
@@ -205,22 +206,29 @@ fun FindProviderDialog(
                         ),
                     )
 
-                    if (searching) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = accent,
-                            )
-                            Text(
-                                text = stringResource(AYMR.strings.find_provider_searching),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.7f),
-                                modifier = Modifier.padding(start = 8.dp),
-                            )
+                    // Fixed-height slot — the indicator arriving or
+                    // leaving must not reflow the pager below it.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(24.dp)
+                            .padding(horizontal = 24.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (searching) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = accent,
+                                )
+                                Text(
+                                    text = stringResource(AYMR.strings.find_provider_searching),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color.White.copy(alpha = 0.7f),
+                                    modifier = Modifier.padding(start = 8.dp),
+                                )
+                            }
                         }
                     }
 
@@ -288,8 +296,28 @@ fun FindProviderDialog(
                             contentAlignment = Alignment.Center,
                         ) {
                             if (!searching) {
+                                // Probes that errored aren't "no match" —
+                                // the work may exist there but the source
+                                // couldn't serve it (bot walls, timeouts).
+                                // Say so instead of the flat none-text.
+                                val failedCount = rows.count {
+                                    it.status == ProviderFinder.Status.FAILED
+                                }
                                 Text(
-                                    text = stringResource(AYMR.strings.find_provider_none),
+                                    text = if (failedCount > 0) {
+                                        stringResource(
+                                            if (rows.firstOrNull()?.medium ==
+                                                WorkIdResolver.MEDIUM_SHOWS
+                                            ) {
+                                                AYMR.strings.find_provider_failed_episodes
+                                            } else {
+                                                AYMR.strings.find_provider_failed_chapters
+                                            },
+                                            failedCount,
+                                        )
+                                    } else {
+                                        stringResource(AYMR.strings.find_provider_none)
+                                    },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = Color.White.copy(alpha = 0.7f),
                                     modifier = Modifier.padding(horizontal = 24.dp),

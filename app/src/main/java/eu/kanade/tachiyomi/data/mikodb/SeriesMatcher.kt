@@ -325,64 +325,76 @@ class SeriesMatcher {
 
     /** True → hard reject; false + reason → downgrade only. */
     private fun negativeRules(query: Query, candidate: Candidate): Pair<Boolean, String?> {
-        val queryTitles = query.titles
-        val candTitle = candidate.title
-        val candNorm = TitleNormalizer.normalize(candTitle)
+        val candNorm = TitleNormalizer.normalize(candidate.title)
         val candTokens = candNorm.split(" ").toSet() - BENIGN_TOKENS
 
-        for (q in queryTitles) {
-            val qNorm = TitleNormalizer.normalize(q)
+        // Extras are judged against the ONE title that covers the
+        // candidate best — a candidate fully covered by any title is a
+        // known alias and skips the rules entirely. Per-title
+        // evaluation let a foreign-language title sharing zero tokens
+        // (romanized "Myeolmang Ihuui Segye" vs English "The World
+        // After the Fall") brand the work's OWN name tokens — "after",
+        // "ragnarok" — as sequel/spin-off extras on every provider.
+        var bestQNorm = ""
+        var bestExtra: Set<String>? = null
+        for (q in query.titles) {
             val qTokens = tokens(q)
             // Benign format suffixes ("- Season 1", "(Webtoon)") are
             // stripped first so real same-work titles aren't penalized.
             val extra = (candTokens - qTokens) - BENIGN_TOKENS
-            if (extra.isEmpty()) continue
-
-            // Sequel/continuation number the query lacks → hard reject.
-            // Bare digits only count as sequels at 2+ ("Season 1" is fine).
-            val candSequel = extra.firstOrNull { it in ROMAN_NUMERALS || (it.toIntOrNull() ?: 0) in 2..9 }
-            if (candSequel != null && extra.size <= 3) {
-                // 19-05: when the medium carries season/part semantics
-                // (only shows feeds populate them), a "Season 2" digit
-                // that matches the parsed marker isn't a sequel claim —
-                // it either cleared the veto (expected) or takes the
-                // implicit penalty (unknown). Non-season media keep the
-                // bare-digit sequel reject unchanged.
-                val n = candSequel.toIntOrNull() ?: ROMAN_VALUES[candSequel]
-                val explainsSeason =
-                    candidate.season != null &&
-                        candidate.season == n &&
-                        (query.expectedSeasons.isEmpty() || n in query.expectedSeasons)
-                val explainsPart =
-                    candidate.part != null &&
-                        candidate.part == n &&
-                        (query.expectedParts.isEmpty() || n in query.expectedParts)
-                if (!explainsSeason && !explainsPart) {
-                    return true to "sequel-marker:$candSequel"
-                }
+            if (extra.isEmpty()) return false to null
+            if (bestExtra == null || extra.size < bestExtra.size) {
+                bestExtra = extra
+                bestQNorm = TitleNormalizer.normalize(q)
             }
+        }
+        val extra = bestExtra ?: return false to null
+        val qNorm = bestQNorm
 
-            // Subtitle/spin-off markers the query lacks → reject.
-            val spinoff = extra.firstOrNull { it in SPINOFF_MARKERS }
-            if (spinoff != null) return true to "spinoff:$spinoff"
-
-            // Long generic tails ("renge to naruto" → extra "renge to")
-            // downgrade rather than reject — could be a subtitle of the
-            // same work ("Naruto: Shinden"). A strict-prefix extension
-            // whose tail starts with the lone 's' a stripped 's leaves
-            // behind ("Omniscient Reader" → "Omniscient Reader's
-            // Viewpoint", "JoJo" → "JoJo's Bizarre Adventure") is a
-            // possessive continuation — the same work's localized full
-            // title, not a subtitle.
-            if (qNorm in candNorm && extra.size >= 2) {
-                val tail = if (candNorm.startsWith("$qNorm ")) {
-                    candNorm.removePrefix("$qNorm ")
-                } else {
-                    null
-                }
-                val possessive = tail == "s" || tail?.startsWith("s ") == true
-                if (!possessive) return false to "subtitle-tail"
+        // Sequel/continuation number the query lacks → hard reject.
+        // Bare digits only count as sequels at 2+ ("Season 1" is fine).
+        val candSequel = extra.firstOrNull { it in ROMAN_NUMERALS || (it.toIntOrNull() ?: 0) in 2..9 }
+        if (candSequel != null && extra.size <= 3) {
+            // 19-05: when the medium carries season/part semantics
+            // (only shows feeds populate them), a "Season 2" digit
+            // that matches the parsed marker isn't a sequel claim —
+            // it either cleared the veto (expected) or takes the
+            // implicit penalty (unknown). Non-season media keep the
+            // bare-digit sequel reject unchanged.
+            val n = candSequel.toIntOrNull() ?: ROMAN_VALUES[candSequel]
+            val explainsSeason =
+                candidate.season != null &&
+                    candidate.season == n &&
+                    (query.expectedSeasons.isEmpty() || n in query.expectedSeasons)
+            val explainsPart =
+                candidate.part != null &&
+                    candidate.part == n &&
+                    (query.expectedParts.isEmpty() || n in query.expectedParts)
+            if (!explainsSeason && !explainsPart) {
+                return true to "sequel-marker:$candSequel"
             }
+        }
+
+        // Subtitle/spin-off markers the query lacks → reject.
+        val spinoff = extra.firstOrNull { it in SPINOFF_MARKERS }
+        if (spinoff != null) return true to "spinoff:$spinoff"
+
+        // Long generic tails ("renge to naruto" → extra "renge to")
+        // downgrade rather than reject — could be a subtitle of the
+        // same work ("Naruto: Shinden"). A strict-prefix extension
+        // whose tail starts with the lone 's' a stripped 's leaves
+        // behind ("Omniscient Reader" → "Omniscient Reader's
+        // Viewpoint", "JoJo" → "JoJo's Bizarre Adventure") is a
+        // possessive continuation — the same work's localized full
+        // title, not a subtitle.
+        if (qNorm in candNorm && extra.size >= 2) {
+            val tail = if (candNorm.startsWith("$qNorm ")) {
+                candNorm.removePrefix("$qNorm ")
+            } else {
+                null
+            }
+            val possessive = tail == "s" || tail?.startsWith("s ") == true
+            if (!possessive) return false to "subtitle-tail"
         }
         return false to null
     }

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -81,6 +82,7 @@ import eu.kanade.presentation.entries.EntryScreenItem
 import eu.kanade.presentation.entries.components.EnhancedEntryInfoBox
 import eu.kanade.presentation.entries.components.EntryBottomActionMenu
 import eu.kanade.presentation.entries.components.EntryChapterHeader
+import eu.kanade.presentation.entries.components.EntryChapterScrubber
 import eu.kanade.presentation.entries.components.EntryContinueRow
 import eu.kanade.presentation.entries.components.EntryFindProviderButton
 import eu.kanade.presentation.entries.components.EntryGenreRow
@@ -1967,123 +1969,136 @@ private fun LazyGridScope.sharedEpisodeItems(
         LaunchedEffect(listHeadId, sortDescending) {
             rowState.scrollToItem(anchorIndex, anchorOffset)
         }
-        LazyRow(
-            state = rowState,
-            modifier = itemModifier
-                .fillMaxWidth()
-                .padding(top = 12.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
-        ) {
-            items(
-                count = episodes.size,
-                key = { index ->
-                    when (val episodeItem = episodes[index]) {
-                        is EpisodeList.MissingCount -> "missing-count-${episodeItem.id}"
-                        is EpisodeList.Item -> "episode-${episodeItem.id}"
-                    }
-                },
-                contentType = { EntryScreenItem.ITEM },
-            ) { index ->
-                val episodeItem = episodes[index]
-                val haptic = LocalHapticFeedback.current
+        Column {
+            EntryChapterScrubber(
+                listState = rowState,
+                itemCount = episodes.size,
+                accentColor = accentColor,
+                modifier = itemModifier,
+            )
+            LazyRow(
+                state = rowState,
+                modifier = itemModifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+                    .height(180.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
+            ) {
+                items(
+                    count = episodes.size,
+                    key = { index ->
+                        when (val episodeItem = episodes[index]) {
+                            is EpisodeList.MissingCount -> "missing-count-${episodeItem.id}"
+                            is EpisodeList.Item -> "episode-${episodeItem.id}"
+                        }
+                    },
+                    contentType = { EntryScreenItem.ITEM },
+                ) { index ->
+                    val episodeItem = episodes[index]
+                    val haptic = LocalHapticFeedback.current
 
-                when (episodeItem) {
-                    is EpisodeList.MissingCount -> {
-                        MissingItemCountListItem(
-                            count = episodeItem.count,
-                            modifier = Modifier.padding(vertical = 8.dp),
-                        )
-                    }
-                    is EpisodeList.Item -> {
-                        val isCinemetaEntry = anime.source == 0L && anime.url.startsWith("cinemeta:")
-                        // Cinemeta movies have a single virtual episode — an "S01E01"
-                        // badge is meaningless; show the runtime instead.
-                        val isCinemetaMovie = anime.url.startsWith("cinemeta:movie")
-                        val episodeString = when {
-                            isCinemetaMovie -> formatRuntime(anime.runtime) ?: ""
-                            isCinemetaEntry -> {
-                                val seasonNum = parseCinemetaSeason(episodeItem.episode.scanlator)
-                                val epNum = episodeItem.episode.episodeNumber.toInt()
-                                "S${seasonNum}E$epNum"
+                    when (episodeItem) {
+                        is EpisodeList.MissingCount -> {
+                            MissingItemCountListItem(
+                                count = episodeItem.count,
+                                modifier = Modifier
+                                    .width(
+                                        LocalConfiguration.current.screenWidthDp.dp * 0.75f,
+                                    )
+                                    .height(180.dp),
+                            )
+                        }
+                        is EpisodeList.Item -> {
+                            val isCinemetaEntry = anime.source == 0L && anime.url.startsWith("cinemeta:")
+                            // Cinemeta movies have a single virtual episode — an "S01E01"
+                            // badge is meaningless; show the runtime instead.
+                            val isCinemetaMovie = anime.url.startsWith("cinemeta:movie")
+                            val episodeString = when {
+                                isCinemetaMovie -> formatRuntime(anime.runtime) ?: ""
+                                isCinemetaEntry -> {
+                                    val seasonNum = parseCinemetaSeason(episodeItem.episode.scanlator)
+                                    val epNum = episodeItem.episode.episodeNumber.toInt()
+                                    "S${seasonNum}E$epNum"
+                                }
+                                else -> ""
                             }
-                            else -> ""
-                        }
-                        val episodeRating = if (isCinemetaEntry) {
-                            parseCinemetaRating(episodeItem.episode.scanlator)
-                        } else {
-                            null
-                        }
-                        NuvioEpisodeCard(
-                            title = if (anime.displayMode == Anime.EPISODE_DISPLAY_NUMBER) {
-                                stringResource(
-                                    AYMR.strings.display_mode_episode,
-                                    formatEpisodeNumber(episodeItem.episode.episodeNumber),
-                                )
+                            val episodeRating = if (isCinemetaEntry) {
+                                parseCinemetaRating(episodeItem.episode.scanlator)
                             } else {
-                                episodeItem.episode.name
-                            },
-                            episodeString = episodeString,
-                            rating = episodeRating,
-                            date = if (isCinemetaEntry) {
-                                fullDateText(episodeItem.episode.dateUpload)
-                            } else {
-                                relativeDateTimeText(episodeItem.episode.dateUpload)
-                            },
-                            watchProgress = episodeItem.episode
-                                .takeIf { !it.seen && it.lastSecondSeen > 0L }
-                                ?.let { formatEpisodeRuntime(it.lastSecondSeen * 1000) },
-                            progressFraction = episodeItem.episode
-                                .takeIf { !it.seen && it.totalSeconds > 0L && it.lastSecondSeen > 0L }
-                                ?.let {
-                                    it.lastSecondSeen.toFloat() / it.totalSeconds.toFloat()
+                                null
+                            }
+                            NuvioEpisodeCard(
+                                title = if (anime.displayMode == Anime.EPISODE_DISPLAY_NUMBER) {
+                                    stringResource(
+                                        AYMR.strings.display_mode_episode,
+                                        formatEpisodeNumber(episodeItem.episode.episodeNumber),
+                                    )
+                                } else {
+                                    episodeItem.episode.name
                                 },
-                            scanlator = episodeItem.episode.scanlator
-                                ?.takeIf { !it.isNullOrBlank() && !it.startsWith("Season ") }
-                                ?.takeIf { !it.isNullOrBlank() },
-                            // 19-05 D-03b: canon row no readable carrier
-                            // serves → the meta-row note slot.
-                            note = if (episodeItem.missingProvider) {
-                                stringResource(MR.strings.carrier_unavailable)
-                            } else {
-                                null
-                            },
-                            summary = episodeItem.episode.summary.takeIf { !it.isNullOrBlank() && showSummaries },
-                            previewUrl = episodeItem.episode.previewUrl.takeIf {
-                                !it.isNullOrBlank() && showPreviews
-                            },
-                            seen = episodeItem.episode.seen,
-                            bookmark = episodeItem.episode.bookmark,
-                            selected = episodeItem.selected,
-                            isNext = episodeItem.episode.id == nextEpisodeId,
-                            // Cinemeta entries download through a picked source —
-                            // the icon opens the source picker rather than a direct
-                            // queue, so it stays enabled for them too.
-                            downloadIndicatorEnabled = !anime.isLocal() || isCinemetaEntry,
-                            downloadStateProvider = { episodeItem.downloadState },
-                            downloadProgressProvider = { episodeItem.downloadProgress },
-                            onLongClick = {
-                                onEpisodeSelected(episodeItem, !episodeItem.selected, true, true)
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            },
-                            onClick = {
-                                onEpisodeItemClick(
-                                    episodeItem = episodeItem,
-                                    isAnyEpisodeSelected = isAnyEpisodeSelected,
-                                    onToggleSelection = {
-                                        onEpisodeSelected(episodeItem, !episodeItem.selected, true, false)
+                                episodeString = episodeString,
+                                rating = episodeRating,
+                                date = if (isCinemetaEntry) {
+                                    fullDateText(episodeItem.episode.dateUpload)
+                                } else {
+                                    relativeDateTimeText(episodeItem.episode.dateUpload)
+                                },
+                                watchProgress = episodeItem.episode
+                                    .takeIf { !it.seen && it.lastSecondSeen > 0L }
+                                    ?.let { formatEpisodeRuntime(it.lastSecondSeen * 1000) },
+                                progressFraction = episodeItem.episode
+                                    .takeIf { !it.seen && it.totalSeconds > 0L && it.lastSecondSeen > 0L }
+                                    ?.let {
+                                        it.lastSecondSeen.toFloat() / it.totalSeconds.toFloat()
                                     },
-                                    onEpisodeClicked = onEpisodeClicked,
-                                )
-                            },
-                            onDownloadClick = if (onDownloadEpisode != null) {
-                                { onDownloadEpisode(listOf(episodeItem), it) }
-                            } else {
-                                null
-                            },
-                            accentColor = accentColor,
-                        )
+                                scanlator = episodeItem.episode.scanlator
+                                    ?.takeIf { !it.isNullOrBlank() && !it.startsWith("Season ") }
+                                    ?.takeIf { !it.isNullOrBlank() },
+                                // 19-05 D-03b: canon row no readable carrier
+                                // serves → the meta-row note slot.
+                                note = if (episodeItem.missingProvider) {
+                                    stringResource(MR.strings.carrier_unavailable)
+                                } else {
+                                    null
+                                },
+                                summary = episodeItem.episode.summary.takeIf { !it.isNullOrBlank() && showSummaries },
+                                previewUrl = episodeItem.episode.previewUrl.takeIf {
+                                    !it.isNullOrBlank() && showPreviews
+                                },
+                                seen = episodeItem.episode.seen,
+                                bookmark = episodeItem.episode.bookmark,
+                                selected = episodeItem.selected,
+                                isNext = episodeItem.episode.id == nextEpisodeId,
+                                // Cinemeta entries download through a picked source —
+                                // the icon opens the source picker rather than a direct
+                                // queue, so it stays enabled for them too.
+                                downloadIndicatorEnabled = !anime.isLocal() || isCinemetaEntry,
+                                downloadStateProvider = { episodeItem.downloadState },
+                                downloadProgressProvider = { episodeItem.downloadProgress },
+                                onLongClick = {
+                                    onEpisodeSelected(episodeItem, !episodeItem.selected, true, true)
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                },
+                                onClick = {
+                                    onEpisodeItemClick(
+                                        episodeItem = episodeItem,
+                                        isAnyEpisodeSelected = isAnyEpisodeSelected,
+                                        onToggleSelection = {
+                                            onEpisodeSelected(episodeItem, !episodeItem.selected, true, false)
+                                        },
+                                        onEpisodeClicked = onEpisodeClicked,
+                                    )
+                                },
+                                onDownloadClick = if (onDownloadEpisode != null) {
+                                    { onDownloadEpisode(listOf(episodeItem), it) }
+                                } else {
+                                    null
+                                },
+                                accentColor = accentColor,
+                            )
+                        }
                     }
                 }
             }

@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import cafe.adriel.voyager.core.screen.Screen
 import cafe.adriel.voyager.navigator.Navigator
+import cafe.adriel.voyager.navigator.NavigatorDisposeBehavior
 import eu.kanade.presentation.util.ScreenTransition
 import eu.kanade.tachiyomi.ui.player.PlayerActivity
 import tachiyomi.i18n.MR
@@ -87,6 +88,7 @@ fun CommentsDock(
                 Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     Navigator(
                         screen = screen,
+                        disposeBehavior = NavigatorDisposeBehavior(disposeSteps = false),
                         content = { navigator ->
                             ScreenTransition(
                                 navigator = navigator,

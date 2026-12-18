@@ -1,5 +1,7 @@
 package eu.kanade.presentation.util
 
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibilityScope
@@ -17,8 +19,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import cafe.adriel.voyager.core.model.ScreenModel
@@ -36,6 +40,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.plus
 import soup.compose.material.motion.animation.materialSharedAxisX
 import soup.compose.material.motion.animation.rememberSlideDistance
@@ -240,6 +245,50 @@ fun ScreenTransition(
                     }
                 }
             }
+        }
+    }
+    DeferredStepDisposer(navigator)
+}
+
+/**
+ * Destroys screens that left the stack (pop/replace) only after their
+ * composable has actually uncomposed. Voyager 1.0.1's own
+ * StepDisposableEffect (`disposeSteps`) calls `navigator.dispose` the
+ * moment `items` shrinks — while an exit transition still holds the
+ * outgoing screen — and the screen's unguarded ON_PAUSE emission on
+ * uncompose then hits an already-DESTROYED registry
+ * (IllegalStateException). Navigators here run `disposeSteps = false`;
+ * this deferred pass is the replacement: it waits past the longest
+ * transition (~360ms) before disposing, and posts through the main
+ * handler so a mid-teardown flush also lands after the current
+ * applyChanges pass.
+ */
+@OptIn(cafe.adriel.voyager.core.annotation.InternalVoyagerApi::class)
+@Composable
+private fun DeferredStepDisposer(navigator: Navigator) {
+    LaunchedEffect(navigator) {
+        var prev = navigator.items
+        val pending = mutableListOf<Screen>()
+        fun flush() {
+            if (pending.isEmpty()) return
+            val screens = pending.toList()
+            pending.clear()
+            Handler(Looper.getMainLooper()).post {
+                screens.forEach(navigator::dispose)
+            }
+        }
+        try {
+            snapshotFlow { navigator.items }.collect { items ->
+                val removed = prev - items.toSet()
+                prev = items
+                if (removed.isNotEmpty()) {
+                    pending += removed
+                    delay(600)
+                    flush()
+                }
+            }
+        } finally {
+            flush()
         }
     }
 }

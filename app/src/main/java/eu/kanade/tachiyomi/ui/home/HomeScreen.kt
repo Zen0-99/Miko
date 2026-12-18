@@ -132,7 +132,6 @@ import eu.kanade.tachiyomi.ui.updates.UpdatesTab
 import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import soup.compose.material.motion.animation.materialFadeThroughIn
@@ -721,13 +720,15 @@ object HomeScreen : Screen() {
                         }
                     }
                     BrowseTab::class.isInstance(tab) -> {
-                        val count by produceState(initialValue = 0) {
+                        val contentMode by uiPreferences.contentMode().collectAsStateWithLifecycle()
+                        val count by produceState(initialValue = 0, contentMode) {
                             val pref = Injekt.get<SourcePreferences>()
-                            combine(
-                                pref.mangaExtensionUpdatesCount().changes(),
-                                pref.animeExtensionUpdatesCount().changes(),
-                            ) { extCount, animeExtCount -> extCount + animeExtCount }
-                                .collectLatest { value = it }
+                            val countFlow = when (contentMode) {
+                                ContentMode.SHOWS -> pref.animeExtensionUpdatesCount().changes()
+                                ContentMode.MANGA -> pref.mangaExtensionUpdatesCount().changes()
+                                ContentMode.NOVEL -> pref.novelExtensionUpdatesCount().changes()
+                            }
+                            countFlow.collectLatest { value = it }
                         }
                         if (count > 0) {
                             Badge {

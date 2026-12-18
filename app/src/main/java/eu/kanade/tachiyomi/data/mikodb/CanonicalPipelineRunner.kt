@@ -4,6 +4,7 @@ import eu.kanade.domain.ui.model.Carrier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import logcat.LogPriority
@@ -59,10 +60,12 @@ class CanonicalPipelineRunner(
     }
 
     /** Enrich → canonize → materialize chapters for a canonical manga row.
-     *  [force] bypasses the re-open debounce for explicit user refreshes. */
-    fun launchManga(workId: String, manga: Manga, force: Boolean = false) {
-        if ((!force && !shouldRun(workId)) || !running.add(workId)) return
-        scope.launch {
+     *  [force] bypasses the re-open debounce for explicit user refreshes.
+     *  Returns the running [Job] (null when deduped/skipped) so manual
+     *  refreshes can hold the spinner until the chain actually lands. */
+    fun launchManga(workId: String, manga: Manga, force: Boolean = false): Job? {
+        if ((!force && !shouldRun(workId)) || !running.add(workId)) return null
+        return scope.launch {
             try {
                 var id = workId
                 var row = manga
@@ -132,9 +135,9 @@ class CanonicalPipelineRunner(
     }
 
     /** Same as [launchManga] for canonical novel/book rows. */
-    fun launchNovel(workId: String, novel: Novel, force: Boolean = false) {
-        if ((!force && !shouldRun(workId)) || !running.add(workId)) return
-        scope.launch {
+    fun launchNovel(workId: String, novel: Novel, force: Boolean = false): Job? {
+        if ((!force && !shouldRun(workId)) || !running.add(workId)) return null
+        return scope.launch {
             try {
                 var id = workId
                 var row = novel
@@ -202,9 +205,9 @@ class CanonicalPipelineRunner(
      * and deliberately skips the cover pass — Cinemeta already supplies
      * show covers, and `carrierCoverUrl` is manga/novel-shaped.
      */
-    fun launchShows(workId: String, anime: Anime, force: Boolean = false) {
-        if ((!force && !shouldRun(workId)) || !running.add(workId)) return
-        scope.launch {
+    fun launchShows(workId: String, anime: Anime, force: Boolean = false): Job? {
+        if ((!force && !shouldRun(workId)) || !running.add(workId)) return null
+        return scope.launch {
             try {
                 canonizeWork.run(workId, Carrier.SHOWS)
                 // 19-04: canonical hydration (canonical_episodes →

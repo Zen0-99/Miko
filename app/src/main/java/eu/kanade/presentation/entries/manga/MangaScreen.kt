@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
@@ -76,6 +77,7 @@ import eu.kanade.presentation.entries.components.EnhancedEntryInfoBox
 import eu.kanade.presentation.entries.components.EntryBottomActionMenu
 import eu.kanade.presentation.entries.components.EntryChapterCarouselCard
 import eu.kanade.presentation.entries.components.EntryChapterHeader
+import eu.kanade.presentation.entries.components.EntryChapterScrubber
 import eu.kanade.presentation.entries.components.EntryContinueRow
 import eu.kanade.presentation.entries.components.EntryFindProviderButton
 import eu.kanade.presentation.entries.components.EntryGenreRow
@@ -1826,114 +1828,128 @@ private fun LazyListScope.sharedChapterItems(
             LaunchedEffect(listHeadId, sortDescending) {
                 rowState.scrollToItem(anchorIndex, anchorOffset)
             }
-            LazyRow(
-                state = rowState,
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
-            ) {
-                items(
-                    items = chapters,
-                    key = { item ->
-                        when (item) {
-                            is ChapterList.MissingCount -> "missing-count-${item.id}"
-                            is ChapterList.Item -> "chapter-${item.id}"
-                        }
-                    },
-                    contentType = { EntryScreenItem.ITEM },
-                ) { item ->
-                    val haptic = LocalHapticFeedback.current
-
-                    when (item) {
-                        is ChapterList.MissingCount -> {
-                            MissingItemCountListItem(
-                                count = item.count,
-                                modifier = Modifier.padding(vertical = 8.dp),
-                            )
-                        }
-                        is ChapterList.Item -> {
-                            val rowLabel = if (carrierLabelProvider != null) {
-                                produceState<String?>(
-                                    null,
-                                    item.chapter.id,
-                                    carrierLabelVersion,
-                                ) {
-                                    value = carrierLabelProvider(item.chapter)
-                                }.value
-                            } else {
-                                null
+            Column {
+                EntryChapterScrubber(
+                    listState = rowState,
+                    itemCount = chapters.size,
+                    accentColor = accentColor,
+                )
+                LazyRow(
+                    state = rowState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                        .height(132.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
+                ) {
+                    items(
+                        items = chapters,
+                        key = { item ->
+                            when (item) {
+                                is ChapterList.MissingCount -> "missing-count-${item.id}"
+                                is ChapterList.Item -> "chapter-${item.id}"
                             }
-                            EntryChapterCarouselCard(
-                                title = if (manga.displayMode == Manga.CHAPTER_DISPLAY_NUMBER) {
-                                    stringResource(
-                                        MR.strings.display_mode_chapter,
-                                        formatChapterNumber(item.chapter.chapterNumber),
-                                    )
-                                } else {
-                                    eu.kanade.tachiyomi.data.mikodb.ChapterNumberParser
-                                        .bareNumberDisplayName(item.chapter.name)
-                                        ?: item.chapter.name
-                                },
-                                dateUpload = item.chapter.dateUpload,
-                                scanlator = item.chapter.scanlator.takeIf { !it.isNullOrBlank() },
-                                progress = item.chapter.lastPageRead
-                                    .takeIf { !item.chapter.read && it > 0L }
-                                    ?.let {
-                                        stringResource(MR.strings.chapter_progress, it + 1)
-                                    },
-                                read = item.chapter.read,
-                                bookmark = item.chapter.bookmark,
-                                selected = item.selected,
-                                isNext = item.chapter.id == nextChapterId,
-                                carrierNote = rowLabel ?: carrierNote,
-                                carrierNoteWarning = carrierNoteWarning && rowLabel == null,
-                                onCarrierNoteClick = onCarrierLabelClick
-                                    ?.let { cb -> { cb(item.chapter) } },
-                                onLongClick = {
-                                    onChapterSelected(item, !item.selected, true, true)
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                },
-                                onClick = {
-                                    onChapterItemClick(
-                                        chapterItem = item,
-                                        isAnyChapterSelected = isAnyChapterSelected,
-                                        onToggleSelection = {
-                                            onChapterSelected(item, !item.selected, true, false)
-                                        },
-                                        onChapterClicked = onChapterClicked,
-                                    )
-                                },
-                                accentColor = accentColor,
-                                trailing = { indicatorTint ->
-                                    if (!manga.isLocal()) {
-                                        ChapterDownloadIndicator(
-                                            enabled = true,
-                                            accentColor = indicatorTint,
-                                            downloadStateProvider = { item.downloadState },
-                                            downloadProgressProvider = { item.downloadProgress },
-                                            onClick = {
-                                                onDownloadChapter?.invoke(listOf(item), it, null)
-                                            },
-                                            downloadCarriers = if (
-                                                eu.kanade.tachiyomi.data.mikodb.CanonicalChapterRouter
-                                                    .isCanonUrl(item.chapter.url)
-                                            ) {
-                                                downloadCarriers
-                                            } else {
-                                                null
-                                            },
-                                            onCarrierPick = { pkg ->
-                                                onDownloadChapter?.invoke(
-                                                    listOf(item),
-                                                    ChapterDownloadAction.START,
-                                                    pkg,
-                                                )
-                                            },
+                        },
+                        contentType = { EntryScreenItem.ITEM },
+                    ) { item ->
+                        val haptic = LocalHapticFeedback.current
+
+                        when (item) {
+                            is ChapterList.MissingCount -> {
+                                MissingItemCountListItem(
+                                    count = item.count,
+                                    modifier = Modifier
+                                        .width(
+                                            LocalConfiguration.current.screenWidthDp.dp * 0.75f,
                                         )
-                                    }
-                                },
-                            )
+                                        .height(132.dp),
+                                )
+                            }
+                            is ChapterList.Item -> {
+                                val rowLabel = if (carrierLabelProvider != null) {
+                                    produceState<String?>(
+                                        null,
+                                        item.chapter.id,
+                                        carrierLabelVersion,
+                                    ) {
+                                        value = carrierLabelProvider(item.chapter)
+                                    }.value
+                                } else {
+                                    null
+                                }
+                                EntryChapterCarouselCard(
+                                    title = if (manga.displayMode == Manga.CHAPTER_DISPLAY_NUMBER) {
+                                        stringResource(
+                                            MR.strings.display_mode_chapter,
+                                            formatChapterNumber(item.chapter.chapterNumber),
+                                        )
+                                    } else {
+                                        eu.kanade.tachiyomi.data.mikodb.ChapterNumberParser
+                                            .bareNumberDisplayName(item.chapter.name)
+                                            ?: item.chapter.name
+                                    },
+                                    dateUpload = item.chapter.dateUpload,
+                                    scanlator = item.chapter.scanlator.takeIf { !it.isNullOrBlank() },
+                                    progress = item.chapter.lastPageRead
+                                        .takeIf { !item.chapter.read && it > 0L }
+                                        ?.let {
+                                            stringResource(MR.strings.chapter_progress, it + 1)
+                                        },
+                                    read = item.chapter.read,
+                                    bookmark = item.chapter.bookmark,
+                                    selected = item.selected,
+                                    isNext = item.chapter.id == nextChapterId,
+                                    carrierNote = rowLabel ?: carrierNote,
+                                    carrierNoteWarning = carrierNoteWarning && rowLabel == null,
+                                    onCarrierNoteClick = onCarrierLabelClick
+                                        ?.let { cb -> { cb(item.chapter) } },
+                                    onLongClick = {
+                                        onChapterSelected(item, !item.selected, true, true)
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    onClick = {
+                                        onChapterItemClick(
+                                            chapterItem = item,
+                                            isAnyChapterSelected = isAnyChapterSelected,
+                                            onToggleSelection = {
+                                                onChapterSelected(item, !item.selected, true, false)
+                                            },
+                                            onChapterClicked = onChapterClicked,
+                                        )
+                                    },
+                                    accentColor = accentColor,
+                                    trailing = { indicatorTint ->
+                                        if (!manga.isLocal()) {
+                                            ChapterDownloadIndicator(
+                                                enabled = true,
+                                                accentColor = indicatorTint,
+                                                downloadStateProvider = { item.downloadState },
+                                                downloadProgressProvider = { item.downloadProgress },
+                                                onClick = {
+                                                    onDownloadChapter?.invoke(listOf(item), it, null)
+                                                },
+                                                downloadCarriers = if (
+                                                    eu.kanade.tachiyomi.data.mikodb.CanonicalChapterRouter
+                                                        .isCanonUrl(item.chapter.url)
+                                                ) {
+                                                    downloadCarriers
+                                                } else {
+                                                    null
+                                                },
+                                                onCarrierPick = { pkg ->
+                                                    onDownloadChapter?.invoke(
+                                                        listOf(item),
+                                                        ChapterDownloadAction.START,
+                                                        pkg,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }

@@ -113,7 +113,7 @@ fun NovelCoverDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(4.dp)
+                        .padding(start = 4.dp, top = 4.dp, end = 4.dp, bottom = 16.dp)
                         .navigationBarsPadding(),
                 ) {
                     ActionsPill(modifier = Modifier.align(Alignment.CenterStart)) {

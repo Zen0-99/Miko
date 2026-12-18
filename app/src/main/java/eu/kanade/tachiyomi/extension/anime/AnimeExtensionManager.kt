@@ -165,14 +165,29 @@ class AnimeExtensionManager(
      * Finds the available anime extensions in the [api] and updates [availableExtensionsMapFlow].
      */
     suspend fun findAvailableExtensions() {
-        val extensions: List<AnimeExtension.Available> = try {
+        val result = try {
             api.findExtensions()
         } catch (e: Exception) {
             logcat(LogPriority.ERROR, e)
             withUIContext { context.toast(MR.strings.extension_api_error) }
-            emptyList()
+            null
+        } ?: return
+
+        // Every repo unreachable — keep the last good snapshot instead of
+        // wiping the available list and zeroing the pending-updates count
+        // (which would also dismiss the update notification while the
+        // underlying updates still exist).
+        if (result.reposTotal > 0 && result.reposFetched == 0) {
+            withUIContext { context.toast(MR.strings.extension_api_error) }
+            return
         }
 
+        applyAvailableExtensions(result.extensions)
+    }
+
+    /** Apply a fetched repo snapshot — shared by [findAvailableExtensions]
+     *  and the update checker so notification and screen state agree. */
+    internal fun applyAvailableExtensions(extensions: List<AnimeExtension.Available>) {
         enableAdditionalSubLanguages(extensions)
 
         availableExtensionsMapFlow.value = extensions.associateBy { it.pkgName }

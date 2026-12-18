@@ -140,6 +140,24 @@ class NovelDownloadCache(
         return false
     }
 
+    /**
+     * Name-keyed lookup across every scanned source dir — canon chapters
+     * (`mk:` mints) may have no carrier matrix, but their files still sit
+     * under whichever source dir downloaded them.
+     */
+    fun isChapterDownloadedAnySource(
+        chapterName: String,
+        chapterScanlator: String?,
+        novelTitle: String,
+    ): Boolean {
+        renewCache()
+        val novelDirName = provider.getNovelDirName(novelTitle)
+        val validNames = provider.getValidChapterDirNames(chapterName, chapterScanlator).toSet()
+        return rootDownloadsDir.sourceDirs.values.any { sourceDir ->
+            sourceDir.novelDirs[novelDirName]?.chapterDirs?.any { it in validNames } == true
+        }
+    }
+
     fun getTotalDownloadCount(): Int {
         renewCache()
         return rootDownloadsDir.sourceDirs.values.sumOf { sourceDir ->
@@ -159,6 +177,16 @@ class NovelDownloadCache(
             }
         }
         return 0
+    }
+
+    /** Total chapter files for a novel title across every source dir —
+     *  canon works have no single home source. */
+    fun getDownloadCountAnySource(novelTitle: String): Int {
+        renewCache()
+        val novelDirName = provider.getNovelDirName(novelTitle)
+        return rootDownloadsDir.sourceDirs.values.sumOf { sourceDir ->
+            sourceDir.novelDirs[novelDirName]?.chapterDirs?.size ?: 0
+        }
     }
 
     fun getTotalDownloadSize(): Long {

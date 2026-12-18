@@ -63,6 +63,7 @@ import eu.kanade.presentation.entries.components.ChapterGroupPillRow
 import eu.kanade.presentation.entries.components.EnhancedEntryInfoBox
 import eu.kanade.presentation.entries.components.EntryBottomActionMenu
 import eu.kanade.presentation.entries.components.EntryChapterCarouselCard
+import eu.kanade.presentation.entries.components.EntryChapterScrubber
 import eu.kanade.presentation.entries.components.EntryContinueRow
 import eu.kanade.presentation.entries.components.EntryFindProviderButton
 import eu.kanade.presentation.entries.components.EntryGenreRow
@@ -1067,137 +1068,147 @@ private fun NovelScreenSmallImpl(
                         LaunchedEffect(listHeadId, sortDescending) {
                             rowState.scrollToItem(anchorIndex, anchorOffset)
                         }
-                        LazyRow(
-                            state = rowState,
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
-                        ) {
-                            items(
-                                items = filteredChapters,
-                                key = { it.id },
-                                contentType = { EntryScreenItem.ITEM },
-                            ) { chapterItem ->
-                                val haptic = LocalHapticFeedback.current
-                                // Per-chapter download indicators stay hidden
-                                // for book sources — the whole book downloads
-                                // at once. Canon rows download through their
-                                // carriers, so the stub source is no reason to
-                                // hide the controls; audio render resolves the
-                                // serving carrier source per row.
-                                val isCanonChapter = eu.kanade.tachiyomi.data.mikodb
-                                    .CanonicalChapterRouter.isCanonUrl(chapterItem.chapter.url)
-                                // Audio render is canon-aware now — the icon
-                                // only appears on downloaded rows either way,
-                                // so no source gate is needed here. 22-02:
-                                // audiobook-entry rows stream instead — their
-                                // badge shows without a text download.
-                                val audioIndicatorEnabled = true
-                                val downloadIndicatorEnabled = !state.isBookSource &&
-                                    !state.novel.isAudiobook &&
-                                    (!state.source.isLocalOrStub() || isCanonChapter)
-                                // Row carrier label (manga-detail parity):
-                                // the extension this chapter routes through,
-                                // bottom-right where manga shows scanlator.
-                                val readableCarriers = state.carrierMatrix
-                                    ?.takeIf { it.fetched }?.readable.orEmpty()
-                                val rowLabel = if (
-                                    chapterCarrierLabel != null && readableCarriers.isNotEmpty()
-                                ) {
-                                    produceState<String?>(
-                                        null,
-                                        chapterItem.chapter.id,
-                                        state.chapterCarriers to state.preferredCarrier,
+                        Column {
+                            EntryChapterScrubber(
+                                listState = rowState,
+                                itemCount = filteredChapters.size,
+                                accentColor = displayedAccent,
+                            )
+                            LazyRow(
+                                state = rowState,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp)
+                                    .height(132.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
+                            ) {
+                                items(
+                                    items = filteredChapters,
+                                    key = { it.id },
+                                    contentType = { EntryScreenItem.ITEM },
+                                ) { chapterItem ->
+                                    val haptic = LocalHapticFeedback.current
+                                    // Per-chapter download indicators stay hidden
+                                    // for book sources — the whole book downloads
+                                    // at once. Canon rows download through their
+                                    // carriers, so the stub source is no reason to
+                                    // hide the controls; audio render resolves the
+                                    // serving carrier source per row.
+                                    val isCanonChapter = eu.kanade.tachiyomi.data.mikodb
+                                        .CanonicalChapterRouter.isCanonUrl(chapterItem.chapter.url)
+                                    // Audio render is canon-aware now — the icon
+                                    // only appears on downloaded rows either way,
+                                    // so no source gate is needed here. 22-02:
+                                    // audiobook-entry rows stream instead — their
+                                    // badge shows without a text download.
+                                    val audioIndicatorEnabled = true
+                                    val downloadIndicatorEnabled = !state.isBookSource &&
+                                        !state.novel.isAudiobook &&
+                                        (!state.source.isLocalOrStub() || isCanonChapter)
+                                    // Row carrier label (manga-detail parity):
+                                    // the extension this chapter routes through,
+                                    // bottom-right where manga shows scanlator.
+                                    val readableCarriers = state.carrierMatrix
+                                        ?.takeIf { it.fetched }?.readable.orEmpty()
+                                    val rowLabel = if (
+                                        chapterCarrierLabel != null && readableCarriers.isNotEmpty()
                                     ) {
-                                        value = chapterCarrierLabel(chapterItem.chapter)
-                                    }.value
-                                } else {
-                                    null
-                                }
-                                EntryChapterCarouselCard(
-                                    title = eu.kanade.tachiyomi.data.mikodb.ChapterNumberParser
-                                        .displayName(chapterItem.chapter.name)
-                                        ?: eu.kanade.tachiyomi.data.mikodb.ChapterNumberParser
-                                            .bareNumberDisplayName(chapterItem.chapter.name)
-                                        ?: chapterItem.chapter.name,
-                                    dateUpload = chapterItem.chapter.dateUpload,
-                                    scanlator = chapterItem.chapter.scanlator?.takeIf { it.isNotBlank() },
-                                    progress = chapterItem.readProgress?.let {
-                                        stringResource(MR.strings.novel_chapter_progress, it)
-                                    },
-                                    read = chapterItem.chapter.read,
-                                    bookmark = chapterItem.chapter.bookmark,
-                                    selected = chapterItem.selected,
-                                    isNext = chapterItem.chapter.id == nextChapterId,
-                                    carrierNote = rowLabel,
-                                    onCarrierNoteClick = if (
-                                        readableCarriers.size > 1 && onChapterCarrierClicked != null
-                                    ) {
-                                        { onChapterCarrierClicked.invoke(chapterItem.chapter) }
+                                        produceState<String?>(
+                                            null,
+                                            chapterItem.chapter.id,
+                                            state.chapterCarriers to state.preferredCarrier,
+                                        ) {
+                                            value = chapterCarrierLabel(chapterItem.chapter)
+                                        }.value
                                     } else {
                                         null
-                                    },
-                                    onLongClick = {
-                                        onChapterSelected(chapterItem, !chapterItem.selected, true, true)
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    },
-                                    onClick = {
-                                        if (chapterItem.selected) {
-                                            onChapterSelected(chapterItem, false, true, false)
-                                        } else if (isAnySelected) {
-                                            onChapterSelected(chapterItem, true, true, false)
-                                        } else {
-                                            onChapterClicked(chapterItem.chapter)
-                                        }
-                                    },
-                                    accentColor = displayedAccent,
-                                    trailing = { indicatorTint ->
-                                        if (audioIndicatorEnabled &&
-                                            (
-                                                chapterItem.downloadState ==
-                                                    NovelDownload.State.DOWNLOADED ||
-                                                    (
-                                                        state.novel.isAudiobook &&
-                                                            chapterItem.audioState !=
-                                                            NovelChapterAudioState.NOT_RENDERED
-                                                        )
-                                                )
+                                    }
+                                    EntryChapterCarouselCard(
+                                        title = eu.kanade.tachiyomi.data.mikodb.ChapterNumberParser
+                                            .displayName(chapterItem.chapter.name)
+                                            ?: eu.kanade.tachiyomi.data.mikodb.ChapterNumberParser
+                                                .bareNumberDisplayName(chapterItem.chapter.name)
+                                            ?: chapterItem.chapter.name,
+                                        dateUpload = chapterItem.chapter.dateUpload,
+                                        scanlator = chapterItem.chapter.scanlator?.takeIf { it.isNotBlank() },
+                                        progress = chapterItem.readProgress?.let {
+                                            stringResource(MR.strings.novel_chapter_progress, it)
+                                        },
+                                        read = chapterItem.chapter.read,
+                                        bookmark = chapterItem.chapter.bookmark,
+                                        selected = chapterItem.selected,
+                                        isNext = chapterItem.chapter.id == nextChapterId,
+                                        carrierNote = rowLabel,
+                                        onCarrierNoteClick = if (
+                                            readableCarriers.size > 1 && onChapterCarrierClicked != null
                                         ) {
-                                            NovelChapterAudioIndicator(
-                                                enabled = audioIndicatorEnabled,
-                                                audioStateProvider = { chapterItem.audioState },
-                                                audioProgressProvider = { chapterItem.audioProgress },
-                                                accentColor = indicatorTint,
-                                                onClick = { onAudioChapter?.invoke(listOf(chapterItem), it) },
-                                            )
-                                        }
-                                        if (downloadIndicatorEnabled) {
-                                            NovelChapterDownloadIndicator(
-                                                enabled = downloadIndicatorEnabled,
-                                                accentColor = indicatorTint,
-                                                downloadStateProvider = { chapterItem.downloadState },
-                                                downloadProgressProvider = { chapterItem.downloadProgress },
-                                                onClick = {
-                                                    onDownloadChapter?.invoke(listOf(chapterItem), it, null)
-                                                },
-                                                downloadCarriers = if (isCanonChapter) {
-                                                    state.carrierMatrix?.readable
-                                                        ?.map { it.pkgName to it.displayName }
-                                                } else {
-                                                    null
-                                                },
-                                                onCarrierPick = { pkg ->
-                                                    onDownloadChapter?.invoke(
-                                                        listOf(chapterItem),
-                                                        NovelChapterDownloadAction.START,
-                                                        pkg,
+                                            { onChapterCarrierClicked.invoke(chapterItem.chapter) }
+                                        } else {
+                                            null
+                                        },
+                                        onLongClick = {
+                                            onChapterSelected(chapterItem, !chapterItem.selected, true, true)
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        },
+                                        onClick = {
+                                            if (chapterItem.selected) {
+                                                onChapterSelected(chapterItem, false, true, false)
+                                            } else if (isAnySelected) {
+                                                onChapterSelected(chapterItem, true, true, false)
+                                            } else {
+                                                onChapterClicked(chapterItem.chapter)
+                                            }
+                                        },
+                                        accentColor = displayedAccent,
+                                        trailing = { indicatorTint ->
+                                            if (audioIndicatorEnabled &&
+                                                (
+                                                    chapterItem.downloadState ==
+                                                        NovelDownload.State.DOWNLOADED ||
+                                                        (
+                                                            state.novel.isAudiobook &&
+                                                                chapterItem.audioState !=
+                                                                NovelChapterAudioState.NOT_RENDERED
+                                                            )
                                                     )
-                                                },
-                                            )
-                                        }
-                                    },
-                                )
+                                            ) {
+                                                NovelChapterAudioIndicator(
+                                                    enabled = audioIndicatorEnabled,
+                                                    audioStateProvider = { chapterItem.audioState },
+                                                    audioProgressProvider = { chapterItem.audioProgress },
+                                                    accentColor = indicatorTint,
+                                                    onClick = { onAudioChapter?.invoke(listOf(chapterItem), it) },
+                                                )
+                                            }
+                                            if (downloadIndicatorEnabled) {
+                                                NovelChapterDownloadIndicator(
+                                                    enabled = downloadIndicatorEnabled,
+                                                    accentColor = indicatorTint,
+                                                    downloadStateProvider = { chapterItem.downloadState },
+                                                    downloadProgressProvider = { chapterItem.downloadProgress },
+                                                    onClick = {
+                                                        onDownloadChapter?.invoke(listOf(chapterItem), it, null)
+                                                    },
+                                                    downloadCarriers = if (isCanonChapter) {
+                                                        state.carrierMatrix?.readable
+                                                            ?.map { it.pkgName to it.displayName }
+                                                    } else {
+                                                        null
+                                                    },
+                                                    onCarrierPick = { pkg ->
+                                                        onDownloadChapter?.invoke(
+                                                            listOf(chapterItem),
+                                                            NovelChapterDownloadAction.START,
+                                                            pkg,
+                                                        )
+                                                    },
+                                                )
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

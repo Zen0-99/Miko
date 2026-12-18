@@ -147,6 +147,7 @@ class NovelScreen(
         // flashing blank.
         LaunchedEffect(redirectId) {
             redirectId?.let {
+                logcat(LogPriority.WARN) { "SKELDBG redirect fire novel=$novelId → $it" }
                 val current = (state as? NovelScreenModel.State.Success)?.novel
                 navigator.replace(
                     NovelScreen(
@@ -189,7 +190,16 @@ class NovelScreen(
         // skeleton then crossfades out over the real screen instead of
         // the ghost bars popping off in a single frame.
         val mountNanos = remember { System.nanoTime() }
-        var firstSuccessNanos by remember { mutableLongStateOf(-1L) }
+        // Seed at mount when the state is already Success (retained model
+        // or warm-start) — the LaunchedEffect below only runs after the
+        // first frame, and on a busy transition that dispatch alone can
+        // exceed SKELETON_LATE_ARRIVAL_MS, flipping earlySuccess false and
+        // painting the skeleton over an already-loaded screen on pop.
+        var firstSuccessNanos by remember {
+            mutableLongStateOf(
+                if (state is NovelScreenModel.State.Success) System.nanoTime() else -1L,
+            )
+        }
         LaunchedEffect(state is NovelScreenModel.State.Success) {
             if (state is NovelScreenModel.State.Success && firstSuccessNanos < 0L) {
                 firstSuccessNanos = System.nanoTime()
@@ -201,6 +211,16 @@ class NovelScreen(
         val skeletonWanted = previewCover != null &&
             !isTabletUi() &&
             (state is NovelScreenModel.State.Loading || (entering && !earlySuccess))
+        LaunchedEffect(skeletonWanted, state::class, entering, earlySuccess) {
+            logcat(LogPriority.WARN) {
+                "SKELDBG novel=$novelId model=${System.identityHashCode(screenModel)} " +
+                    "state=${state::class.simpleName} entering=$entering " +
+                    "earlySuccess=$earlySuccess skeletonWanted=$skeletonWanted " +
+                    "cover=${previewCover != null} " +
+                    "mountAgeMs=${(System.nanoTime() - mountNanos) / 1_000_000} " +
+                    "fsAgeMs=${if (firstSuccessNanos >= 0L) (System.nanoTime() - firstSuccessNanos) / 1_000_000 else -1L}"
+            }
+        }
         val skeletonAlpha by animateFloatAsState(
             targetValue = if (skeletonWanted) 1f else 0f,
             animationSpec = tween(SKELETON_FADE_MS),

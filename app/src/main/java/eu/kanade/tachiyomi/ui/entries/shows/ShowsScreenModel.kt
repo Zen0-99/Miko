@@ -531,6 +531,21 @@ class ShowsScreenModel(
                 }
             }
 
+            // Cold opens: paint the entry as soon as the row + source
+            // resolve. Episode/season items stream in through the DB
+            // subscriber and the full emit below — awaiting the mapping
+            // here is what held every un-cached entry behind the skeleton.
+            if (mutableState.value !is State.Success) {
+                mutableState.value = State.Success(
+                    anime = anime,
+                    source = sourceDeferred.await(),
+                    isFromSource = isFromSource,
+                    episodes = emptyList(),
+                    seasons = emptyList(),
+                    isRefreshingData = true,
+                )
+            }
+
             val source = sourceDeferred.await()
             val episodes = episodesDeferred.await()
             val seasons = seasonsDeferred.await()
@@ -2384,7 +2399,9 @@ class ShowsScreenModel(
                 dialog = Dialog.FindProvider,
                 providerSearch = (
                     it.providerSearch
-                        ?: eu.kanade.tachiyomi.data.mikodb.ProviderFinder.Search()
+                        ?: eu.kanade.tachiyomi.data.mikodb.ProviderFinder.Search(
+                            searching = true,
+                        )
                     )
                     .copy(recommendations = providerRecommendations()),
             )
