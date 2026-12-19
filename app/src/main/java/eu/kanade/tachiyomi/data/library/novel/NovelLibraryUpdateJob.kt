@@ -19,6 +19,7 @@ import androidx.work.workDataOf
 import eu.kanade.domain.entries.novel.model.toSNovel
 import eu.kanade.tachiyomi.data.library.FailedFetchStore
 import eu.kanade.tachiyomi.data.library.LibraryUpdateProgressBus
+import eu.kanade.tachiyomi.data.mikodb.failureReason
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.novelsource.NovelCatalogueSource
 import eu.kanade.tachiyomi.novelsource.model.NovelUpdateStrategy
@@ -313,7 +314,15 @@ class NovelLibraryUpdateJob(private val context: Context, workerParams: WorkerPa
 
         try {
             coroutineScope {
-                novelsToUpdate.groupBy { it.novel.source }.values
+                // Canonical entries all share source 0 — spread them over a few
+                // lanes instead of one long sequential queue.
+                novelsToUpdate.withIndex().groupBy { (i, n) ->
+                    if (n.novel.source == eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.CANONICAL_SOURCE_ID) {
+                        -1L - (i % CANONICAL_LANES)
+                    } else {
+                        n.novel.source
+                    }
+                }.values.map { lane -> lane.map { it.value } }
                     .map { novelsInSource ->
                         async {
                             semaphore.withPermit {
@@ -453,15 +462,21 @@ class NovelLibraryUpdateJob(private val context: Context, workerParams: WorkerPa
             if (LibraryUpdateProgressBus.isCancelRequested("Novel")) {
                 throw CancellationException("User cancelled library update")
             }
-            return try {
-                canonizeWork.run(workId, eu.kanade.domain.ui.model.Carrier.BOOKS)
-                canonicalChapterSync.syncNovel(novel, workId)
+            var failure: String? = null
+            val added = try {
+                val outcome = canonizeWork.run(workId, eu.kanade.domain.ui.model.Carrier.BOOKS)
+                val rows = canonicalChapterSync.syncNovel(novel, workId)
+                if (rows.isEmpty()) failure = outcome.failureReason(context)
+                rows
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR, e) { "Canonical refresh failed for novel ${novel.id}" }
                 emptyList()
             }
+            // Reported in the update's failed list instead of vanishing
+            failure?.let { throw java.io.IOException(it) }
+            return added
         }
 
         val source = sourceManager.getOrStub(novel.source) as? NovelCatalogueSource
@@ -729,6 +744,7 @@ class NovelLibraryUpdateJob(private val context: Context, workerParams: WorkerPa
     }
 
     companion object {
+        private const val CANONICAL_LANES = 3
         private const val TAG = "NovelLibraryUpdateJob"
         private const val WORK_NAME_MANUAL = "NovelLibraryUpdate-$TAG-manual"
         private const val WORK_NAME_AUTO = "NovelLibraryUpdate-$TAG-auto"

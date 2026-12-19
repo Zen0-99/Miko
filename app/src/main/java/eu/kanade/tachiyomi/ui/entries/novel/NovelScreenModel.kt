@@ -28,6 +28,8 @@ import eu.kanade.tachiyomi.data.download.novel.NovelDownloadCache
 import eu.kanade.tachiyomi.data.download.novel.NovelDownloadManager
 import eu.kanade.tachiyomi.data.download.novel.NovelDownloadProvider
 import eu.kanade.tachiyomi.data.download.novel.model.NovelDownload
+import eu.kanade.tachiyomi.data.mikodb.CanonicalPipelineRunner.RefreshResult
+import eu.kanade.tachiyomi.data.mikodb.refreshMessage
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.data.suggestions.SuggestionCache
 import eu.kanade.tachiyomi.data.suggestions.SuggestionCoordinator
@@ -733,10 +735,11 @@ class NovelScreenModel(
     private suspend fun fetchChaptersFromSource(
         manualFetch: Boolean = false,
         bookCarrier: BookCarrier? = null,
-    ) {
-        val state = successState ?: return
+    ): Int? {
+        val state = successState ?: return null
         var primaryError: Throwable? = null
         var primarySucceeded = false
+        var addedCount = 0
 
         // --- Primary source fetch ---
         try {
@@ -815,6 +818,7 @@ class NovelScreenModel(
                 if (toDelete.isNotEmpty()) {
                     novelChapterRepository.removeChaptersWithIds(toDelete)
                 }
+                addedCount = toAdd.size
                 primarySucceeded = true
             }
         } catch (e: Throwable) {
@@ -834,6 +838,7 @@ class NovelScreenModel(
                 }
             }
         }
+        return if (primarySucceeded) addedCount else null
     }
 
     private fun mergeChapters(
@@ -882,6 +887,10 @@ class NovelScreenModel(
         screenModelScope.launch { fetchAllFromSourceBody(manualFetch) }
     }
 
+    private fun announceRefresh(message: String) {
+        screenModelScope.launch { snackbarHostState.showSnackbar(message = message) }
+    }
+
     private suspend fun fetchAllFromSourceBody(manualFetch: Boolean) {
         updateSuccessState { it.copy(isRefreshingData = true) }
         try {
@@ -896,15 +905,26 @@ class NovelScreenModel(
                 // Await the pipeline — it's fire-and-forget internally, so
                 // without join() the refreshing flag would flash off
                 // instantly and the refresh would look like a no-op.
-                canonicalPipelineRunner.launchNovel(workId, state.novel, force = true)?.join()
+                val result = canonicalPipelineRunner.launchNovel(workId, state.novel, force = true)?.await()
                 loadCarriers(workId)
+                if (manualFetch && result != null) announceRefresh(context.refreshMessage(result))
             } else {
                 kotlinx.coroutines.coroutineScope {
-                    val tasks = listOf(
-                        async { fetchNovelFromSource(manualFetch) },
-                        async { fetchChaptersFromSource(manualFetch) },
-                    )
-                    tasks.awaitAll()
+                    val info = async { fetchNovelFromSource(manualFetch) }
+                    val chapters = async { fetchChaptersFromSource(manualFetch) }
+                    info.await()
+                    val added = chapters.await()
+                    if (manualFetch && added != null) {
+                        announceRefresh(
+                            context.refreshMessage(
+                                if (added > 0) {
+                                    RefreshResult.NewItems(added)
+                                } else {
+                                    RefreshResult.UpToDate
+                                },
+                            ),
+                        )
+                    }
                 }
             }
         } catch (e: Throwable) {

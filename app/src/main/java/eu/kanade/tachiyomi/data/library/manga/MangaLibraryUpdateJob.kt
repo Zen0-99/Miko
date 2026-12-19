@@ -25,6 +25,7 @@ import eu.kanade.tachiyomi.data.cache.MangaCoverCache
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadManager
 import eu.kanade.tachiyomi.data.library.FailedFetchStore
 import eu.kanade.tachiyomi.data.library.LibraryUpdateProgressBus
+import eu.kanade.tachiyomi.data.mikodb.failureReason
 import eu.kanade.tachiyomi.data.notification.Notifications
 import eu.kanade.tachiyomi.source.model.SManga
 import eu.kanade.tachiyomi.source.model.UpdateStrategy
@@ -310,7 +311,15 @@ class MangaLibraryUpdateJob(private val context: Context, workerParams: WorkerPa
 
         try {
             coroutineScope {
-                mangaToUpdate.groupBy { it.manga.source }.values
+                // Canonical entries all share source 0 — spread them over a few
+                // lanes instead of one long sequential queue.
+                mangaToUpdate.withIndex().groupBy { (i, m) ->
+                    if (m.manga.source == eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.CANONICAL_SOURCE_ID) {
+                        -1L - (i % CANONICAL_LANES)
+                    } else {
+                        m.manga.source
+                    }
+                }.values.map { lane -> lane.map { it.value } }
                     .map { mangaInSource ->
                         async {
                             semaphore.withPermit {
@@ -468,15 +477,21 @@ class MangaLibraryUpdateJob(private val context: Context, workerParams: WorkerPa
             if (LibraryUpdateProgressBus.isCancelRequested("Manga")) {
                 throw CancellationException("User cancelled library update")
             }
-            return try {
-                canonizeWork.run(workId, eu.kanade.domain.ui.model.Carrier.MANGA)
-                canonicalChapterSync.sync(manga, workId)
+            var failure: String? = null
+            val added = try {
+                val outcome = canonizeWork.run(workId, eu.kanade.domain.ui.model.Carrier.MANGA)
+                val rows = canonicalChapterSync.sync(manga, workId)
+                if (rows.isEmpty()) failure = outcome.failureReason(context)
+                rows
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 logcat(LogPriority.ERROR, e) { "Canonical refresh failed for manga ${manga.id}" }
                 emptyList()
             }
+            // Reported in the update's failed list instead of vanishing
+            failure?.let { throw java.io.IOException(it) }
+            return added
         }
 
         val source = sourceManager.getOrStub(manga.source)
@@ -654,6 +669,7 @@ class MangaLibraryUpdateJob(private val context: Context, workerParams: WorkerPa
     }
 
     companion object {
+        private const val CANONICAL_LANES = 3
         private const val TAG = "LibraryUpdate"
         private const val WORK_NAME_AUTO = "LibraryUpdate-auto"
         private const val WORK_NAME_MANUAL = "LibraryUpdate-manual"
@@ -684,6 +700,8 @@ class MangaLibraryUpdateJob(private val context: Context, workerParams: WorkerPa
                     NetworkType.CONNECTED
                 }
                 val networkRequestBuilder = NetworkRequest.Builder()
+                    // Asked for by default, which would hold updates back while a VPN is on
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 if (DEVICE_ONLY_ON_WIFI in restrictions) {
                     networkRequestBuilder.addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 }

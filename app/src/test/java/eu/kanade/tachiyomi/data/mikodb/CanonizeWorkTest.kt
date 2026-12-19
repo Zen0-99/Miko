@@ -192,7 +192,7 @@ class CanonizeWorkTest {
 
         val out = canonize.run("mk:mb:1")
 
-        assertEquals(CanonizeWork.Outcome.NoVerifiedFeeds, out)
+        assertTrue(out is CanonizeWork.Outcome.NoVerifiedFeeds)
         coVerify(exactly = 0) { api.canonize(any()) }
     }
 
@@ -205,7 +205,7 @@ class CanonizeWorkTest {
         )
 
         val out = canonize.run("mk:mb:1")
-        assertEquals(CanonizeWork.Outcome.TooManyFailures, out)
+        assertTrue(out is CanonizeWork.Outcome.TooManyFailures)
         coVerify(exactly = 0) { api.canonize(any()) }
     }
 
@@ -219,6 +219,23 @@ class CanonizeWorkTest {
 
         val out = canonize.run("mk:mb:1")
         assertEquals(CanonizeWork.Outcome.PostFailed, out)
+    }
+
+    @Test
+    fun `forced run inside the recency window still contacts sources`() = runBlocking {
+        coEvery { chapterMap.forWork("mk:mb:1") } returns listOf(mockk())
+        every { sourcePreferences.canonizeRanAtFor("mk:mb:1") } returns System.currentTimeMillis()
+        every { chapterMap.invalidate(any()) } returns Unit
+        coEvery { bridge.byWorkId("mk:mb:1") } returns work
+        coEvery { collector.collect(work, "manga", any(), any(), any(), any()) } returns result(
+            failed = mapOf("a" to "x", "b" to "y", "c" to "z"),
+        )
+
+        val out = canonize.run("mk:mb:1", force = true)
+        assertTrue(out is CanonizeWork.Outcome.TooManyFailures)
+        assertEquals(setOf("a", "b", "c"), (out as CanonizeWork.Outcome.TooManyFailures).failed)
+        verify { chapterMap.invalidate("mk:mb:1") }
+        coVerify(exactly = 1) { collector.collect(work, "manga", any(), any(), any(), any()) }
     }
 
     // ---------- shows path (19-03): artifact + carrier episode feeds ----------
@@ -344,7 +361,7 @@ class CanonizeWorkTest {
 
         val out = canonize.run("mk:m:abc123", Carrier.SHOWS)
 
-        assertEquals(CanonizeWork.Outcome.NoVerifiedFeeds, out)
+        assertTrue(out is CanonizeWork.Outcome.NoVerifiedFeeds)
         coVerify(exactly = 0) { api.canonizeEpisodes(any(), any(), any()) }
     }
 
@@ -359,7 +376,7 @@ class CanonizeWorkTest {
 
         val out = canonize.run("mk:imdb:tt0903747", Carrier.SHOWS)
 
-        assertEquals(CanonizeWork.Outcome.TooManyFailures, out)
+        assertTrue(out is CanonizeWork.Outcome.TooManyFailures)
         coVerify(exactly = 0) { api.canonizeEpisodes(any(), any(), any()) }
     }
 }

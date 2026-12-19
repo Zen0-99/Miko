@@ -630,6 +630,8 @@ class ShowsLibraryUpdateJob(private val context: Context, workerParams: WorkerPa
                     NetworkType.CONNECTED
                 }
                 val networkRequestBuilder = NetworkRequest.Builder()
+                    // Asked for by default, which would hold updates back while a VPN is on
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 if (DEVICE_ONLY_ON_WIFI in restrictions) {
                     networkRequestBuilder.addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 }

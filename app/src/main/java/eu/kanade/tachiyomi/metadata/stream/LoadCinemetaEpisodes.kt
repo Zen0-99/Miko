@@ -50,9 +50,13 @@ class LoadCinemetaEpisodes(
      * episode so the user can press play.
      *
      * @param cinemetaAnime the Cinemeta anime entry (source == 0)
+     * @param throwOnFetchFailure rethrow when the metadata request fails (manual refresh reports it)
      * @return the list of virtual episodes inserted, or empty list if not a Cinemeta entry
      */
-    suspend fun await(cinemetaAnime: tachiyomi.domain.entries.shows.model.Anime): List<Episode> {
+    suspend fun await(
+        cinemetaAnime: tachiyomi.domain.entries.shows.model.Anime,
+        throwOnFetchFailure: Boolean = false,
+    ): List<Episode> {
         if (cinemetaAnime.source != CINEMETA_SOURCE_ID) return emptyList()
 
         // Parse the Cinemeta URL: "cinemeta:{type}:{id}"
@@ -67,6 +71,7 @@ class LoadCinemetaEpisodes(
         val meta = try {
             cinemetaSource.getMeta(type, id)
         } catch (e: Exception) {
+            if (throwOnFetchFailure) throw e
             return emptyList()
         }
 

@@ -54,8 +54,10 @@ class CanonizeWork(
         ) : Outcome
         data object Fresh : Outcome
         data object NoWork : Outcome
-        data object NoVerifiedFeeds : Outcome
-        data object TooManyFailures : Outcome
+
+        /** [failed] — package names of sources that errored while collecting. */
+        data class NoVerifiedFeeds(val failed: Set<String> = emptySet()) : Outcome
+        data class TooManyFailures(val failed: Set<String> = emptySet()) : Outcome
         data object PostFailed : Outcome
     }
 
@@ -63,9 +65,10 @@ class CanonizeWork(
         workId: String,
         carrier: Carrier = Carrier.MANGA,
         extraSources: List<GoldenSources.GoldenSource> = emptyList(),
+        force: Boolean = false,
     ): Outcome = when (carrier) {
-        Carrier.SHOWS -> runShows(workId, carrier, extraSources)
-        else -> runChapters(workId, carrier, extraSources)
+        Carrier.SHOWS -> runShows(workId, carrier, extraSources, force)
+        else -> runChapters(workId, carrier, extraSources, force)
     }
 
     /** Manga/books path — POST `/v1/chapters/canonize`. */
@@ -73,10 +76,13 @@ class CanonizeWork(
         workId: String,
         carrier: Carrier,
         extraSources: List<GoldenSources.GoldenSource>,
+        force: Boolean,
     ): Outcome {
         // Empty canon bypasses the recency gate — a wiped/never-built
-        // sequence must rebuild now, not wait out the interval.
-        if (chapterMap.forWork(workId).isNotEmpty() && !isCanonizeDue(workId)) {
+        // sequence must rebuild now, not wait out the interval. A forced
+        // (manual) run skips the gate and drops the cached sequence.
+        if (force) chapterMap.invalidate(workId)
+        if (!force && chapterMap.forWork(workId).isNotEmpty() && !isCanonizeDue(workId)) {
             return Outcome.Fresh
         }
         val work = bridge.byWorkId(workId) ?: return Outcome.NoWork.also {
@@ -94,12 +100,12 @@ class CanonizeWork(
             sources = sources,
         )
         if (r.feeds.isEmpty() && r.failed.size > MAX_FAILURES) {
-            return Outcome.TooManyFailures.also {
+            return Outcome.TooManyFailures(r.failed.keys.toSet()).also {
                 logcat { "canonize $workId: ${r.failed.size} source failures (${r.failed.keys})" }
             }
         }
         if (r.feeds.isEmpty()) {
-            return Outcome.NoVerifiedFeeds.also {
+            return Outcome.NoVerifiedFeeds(r.failed.keys.toSet()).also {
                 logcat {
                     "canonize $workId: no verified feeds " +
                         "(tentative=${r.tentative.size} rejected=${r.rejected.size} failed=${r.failed.keys})"
@@ -153,8 +159,10 @@ class CanonizeWork(
         workId: String,
         carrier: Carrier,
         extraSources: List<GoldenSources.GoldenSource>,
+        force: Boolean,
     ): Outcome {
-        if (episodeMap.forWork(workId).isNotEmpty() && !isCanonizeDue(workId)) {
+        if (force) episodeMap.invalidate(workId)
+        if (!force && episodeMap.forWork(workId).isNotEmpty() && !isCanonizeDue(workId)) {
             return Outcome.Fresh
         }
         val work = bridge.byWorkId(workId) ?: return Outcome.NoWork.also {
@@ -169,13 +177,13 @@ class CanonizeWork(
             sources = sources,
         )
         if (r.feeds.isEmpty() && r.failed.size > MAX_FAILURES) {
-            return Outcome.TooManyFailures.also {
+            return Outcome.TooManyFailures(r.failed.keys.toSet()).also {
                 logcat { "canonize(episodes) $workId: ${r.failed.size} source failures (${r.failed.keys})" }
             }
         }
         val artifact = artifactFeed(workId)
         if (artifact == null && r.feeds.isEmpty()) {
-            return Outcome.NoVerifiedFeeds.also {
+            return Outcome.NoVerifiedFeeds(r.failed.keys.toSet()).also {
                 logcat {
                     "canonize(episodes) $workId: no artifact coverage and no verified feeds " +
                         "(tentative=${r.tentative.size} rejected=${r.rejected.size} failed=${r.failed.keys})"

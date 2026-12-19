@@ -35,7 +35,9 @@ import eu.kanade.presentation.util.formattedMessage
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadCache
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadManager
 import eu.kanade.tachiyomi.data.download.manga.model.MangaDownload
+import eu.kanade.tachiyomi.data.mikodb.CanonicalPipelineRunner.RefreshResult
 import eu.kanade.tachiyomi.data.mikodb.WorkCarriers.ChapterCarrierState
+import eu.kanade.tachiyomi.data.mikodb.refreshMessage
 import eu.kanade.tachiyomi.data.suggestions.SuggestionCache
 import eu.kanade.tachiyomi.data.suggestions.SuggestionCoordinator
 import eu.kanade.tachiyomi.data.suggestions.SuggestionItem
@@ -733,15 +735,26 @@ class MangaScreenModel(
                 // Await the pipeline — it's fire-and-forget internally, so
                 // without join() the refreshing flag would flash off
                 // instantly and the refresh would look like a no-op.
-                canonicalPipelineRunner.launchManga(canonicalWorkId, m, force = true)?.join()
+                val result = canonicalPipelineRunner.launchManga(canonicalWorkId, m, force = true)?.await()
+                if (manualFetch && result != null) announceRefresh(context.refreshMessage(result))
             }
         } else {
             kotlinx.coroutines.coroutineScope {
-                val fetchFromSourceTasks = listOf(
-                    async { fetchMangaFromSource(manualFetch) },
-                    async { fetchChaptersFromSource(manualFetch) },
-                )
-                fetchFromSourceTasks.awaitAll()
+                val info = async { fetchMangaFromSource(manualFetch) }
+                val chapters = async { fetchChaptersFromSource(manualFetch) }
+                info.await()
+                val added = chapters.await()
+                if (manualFetch && added != null) {
+                    announceRefresh(
+                        context.refreshMessage(
+                            if (added > 0) {
+                                RefreshResult.NewItems(added)
+                            } else {
+                                RefreshResult.UpToDate
+                            },
+                        ),
+                    )
+                }
             }
         }
         updateSuccessState { it.copy(isRefreshingData = false) }
@@ -1024,12 +1037,13 @@ class MangaScreenModel(
             } else {
                 downloadManager.getQueuedDownloadOrNull(chapter.id)
             }
-            val downloaded = isLocal || downloadManager.isChapterDownloaded(
-                chapter.name,
-                chapter.scanlator,
-                manga.title,
-                manga.source,
-            )
+            val downloaded = isLocal ||
+                downloadManager.isChapterDownloaded(
+                    chapter.name,
+                    chapter.scanlator,
+                    manga.title,
+                    manga.source,
+                )
             val downloadState = when {
                 activeDownload != null -> activeDownload.status
                 downloaded -> MangaDownload.State.DOWNLOADED
@@ -1048,11 +1062,17 @@ class MangaScreenModel(
     /**
      * Requests an updated list of chapters from the source.
      */
-    private suspend fun fetchChaptersFromSource(manualFetch: Boolean = false) {
-        val state = successState ?: return
-        if (state.source is StubMangaSource && !manualFetch) return
+    private fun announceRefresh(message: String) {
+        screenModelScope.launch { snackbarHostState.showSnackbar(message = message) }
+    }
+
+    /** Returns the number of new chapters, or null when nothing was fetched
+     *  (skipped or failed — failures are already reported). */
+    private suspend fun fetchChaptersFromSource(manualFetch: Boolean = false): Int? {
+        val state = successState ?: return null
+        if (state.source is StubMangaSource && !manualFetch) return null
         try {
-            withIOContext {
+            return withIOContext {
                 val chapters = state.source.getChapterList(state.manga.toSManga())
 
                 val newChapters = syncChaptersWithSource.await(
@@ -1065,6 +1085,7 @@ class MangaScreenModel(
                 if (manualFetch) {
                     downloadNewChapters(newChapters)
                 }
+                newChapters.size
             }
         } catch (e: Throwable) {
             val message = if (e is NoChaptersException) {
@@ -1079,6 +1100,7 @@ class MangaScreenModel(
             }
             val newManga = mangaRepository.getMangaById(mangaId)
             updateSuccessState { it.copy(manga = newManga, isRefreshingData = false) }
+            return null
         }
     }
 

@@ -38,6 +38,8 @@ import eu.kanade.tachiyomi.animesource.model.Video
 import eu.kanade.tachiyomi.data.download.shows.ShowsDownloadCache
 import eu.kanade.tachiyomi.data.download.shows.ShowsDownloadManager
 import eu.kanade.tachiyomi.data.download.shows.model.ShowsDownload
+import eu.kanade.tachiyomi.data.mikodb.CanonicalPipelineRunner.RefreshResult
+import eu.kanade.tachiyomi.data.mikodb.refreshMessage
 import eu.kanade.tachiyomi.data.suggestions.SuggestionCache
 import eu.kanade.tachiyomi.data.suggestions.SuggestionCoordinator
 import eu.kanade.tachiyomi.data.suggestions.SuggestionItem
@@ -731,17 +733,41 @@ class ShowsScreenModel(
         }
     }
 
+    /** Set when a source fetch already showed its own error snackbar. */
+    @Volatile
+    private var refreshErrorShown = false
+
+    private fun announceRefresh(message: String) {
+        screenModelScope.launch { snackbarHostState.showSnackbar(message = message) }
+    }
+
     fun fetchAllFromSource(manualFetch: Boolean = true) {
         screenModelScope.launch {
             updateSuccessState { it.copy(isRefreshingData = true) }
             val state = successState ?: return@launch
+            refreshErrorShown = false
+            val countBefore = getEpisodesByAnimeId.await(state.anime.id).size
             val isCinemetaEntry = state.anime.source == 0L && state.anime.url.startsWith("cinemeta:")
+            var result: RefreshResult? = null
             if (isCinemetaEntry) {
                 // Cinemeta entries — reload virtual episodes from Cinemeta metadata.
                 // Skip source-based fetching since source 0 is a stub.
-                withIOContext {
-                    loadCinemetaEpisodes.await(state.anime)
+                val cinemetaFailed = try {
+                    withIOContext { loadCinemetaEpisodes.await(state.anime, throwOnFetchFailure = true) }
+                    false
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    logcat(LogPriority.WARN, e) { "cinemeta refresh failed for '${state.anime.title}'" }
+                    true
                 }
+                // Canonical canon (artifact + carriers) refreshes with it —
+                // previously only Cinemeta reloaded here.
+                val workId = successState?.canonicalWorkId
+                if (workId != null) {
+                    result = canonicalPipelineRunner.launchShows(workId, state.anime, force = true)?.await()
+                }
+                if (cinemetaFailed) result = RefreshResult.SourcesFailed(listOf("Cinemeta"))
                 updateSuccessState { it.copy(isRefreshingData = false) }
             } else {
                 val fetchFromSourceTasks = listOf(
@@ -751,6 +777,15 @@ class ShowsScreenModel(
                 fetchFromSourceTasks.awaitAll()
                 updateSuccessState { it.copy(isRefreshingData = false) }
                 successState?.let { updateAiringTime(it.anime, it.trackItems, manualFetch) }
+            }
+            if (manualFetch && !(refreshErrorShown && result == null)) {
+                val added = (getEpisodesByAnimeId.await(state.anime.id).size - countBefore).coerceAtLeast(0)
+                val shown = when {
+                    added > 0 -> RefreshResult.NewItems(added)
+                    result == null || result is RefreshResult.NewItems -> RefreshResult.UpToDate
+                    else -> result
+                }
+                announceRefresh(context.refreshMessage(shown, episodes = true))
             }
         }
     }
@@ -773,6 +808,7 @@ class ShowsScreenModel(
             if (e is HttpException && e.code == 103) return
 
             logcat(LogPriority.ERROR, e)
+            refreshErrorShown = true
             screenModelScope.launch {
                 snackbarHostState.showSnackbar(message = with(context) { e.formattedMessage })
             }
@@ -1332,6 +1368,7 @@ class ShowsScreenModel(
                 logcat(LogPriority.ERROR, e)
                 with(context) { e.formattedMessage }
             }
+            refreshErrorShown = true
 
             screenModelScope.launch {
                 snackbarHostState.showSnackbar(message = message)
@@ -1383,6 +1420,7 @@ class ShowsScreenModel(
                 logcat(LogPriority.ERROR, e)
                 with(context) { e.formattedMessage }
             }
+            refreshErrorShown = true
 
             screenModelScope.launch {
                 snackbarHostState.showSnackbar(message = message)

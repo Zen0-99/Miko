@@ -3,10 +3,12 @@ package eu.kanade.tachiyomi.data.mikodb
 import eu.kanade.domain.ui.model.Carrier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.entries.manga.model.Manga
@@ -45,7 +47,7 @@ class CanonicalPipelineRunner(
 ) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val running = ConcurrentHashMap.newKeySet<String>()
+    private val locks = ConcurrentHashMap<String, Mutex>()
     private val lastRanAt = ConcurrentHashMap<String, Long>()
 
     /**
@@ -59,14 +61,70 @@ class CanonicalPipelineRunner(
         return System.currentTimeMillis() - last > DEBOUNCE_MS
     }
 
-    /** Enrich → canonize → materialize chapters for a canonical manga row.
-     *  [force] bypasses the re-open debounce for explicit user refreshes.
-     *  Returns the running [Job] (null when deduped/skipped) so manual
-     *  refreshes can hold the spinner until the chain actually lands. */
-    fun launchManga(workId: String, manga: Manga, force: Boolean = false): Job? {
-        if ((!force && !shouldRun(workId)) || !running.add(workId)) return null
-        return scope.launch {
+    /** What a pipeline run found — drives the manual-refresh message. */
+    sealed interface RefreshResult {
+        data class NewItems(val count: Int) : RefreshResult
+        data object UpToDate : RefreshResult
+        data object NoSource : RefreshResult
+        data class SourcesFailed(val names: List<String>) : RefreshResult
+        data object ServerUnavailable : RefreshResult
+        data object Failed : RefreshResult
+    }
+
+    /**
+     * Runs [body] under the work's lock. Automatic launches (not [force])
+     * are skipped (null) when debounced or already running; a forced
+     * (manual) launch waits for the in-flight run, then runs its own with
+     * the gates bypassed, so a manual refresh is never swallowed.
+     */
+    private fun launchGuarded(
+        workId: String,
+        force: Boolean,
+        tag: String,
+        body: suspend () -> RefreshResult,
+    ): Deferred<RefreshResult>? {
+        val lock = locks.getOrPut(workId) { Mutex() }
+        suspend fun guarded(): RefreshResult = try {
+            body()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logcat(LogPriority.WARN, e) { "[CanonicalPipeline] $tag run failed for $workId" }
+            RefreshResult.Failed
+        } finally {
+            lastRanAt[workId] = System.currentTimeMillis()
+        }
+        if (force) return scope.async { lock.withLock { guarded() } }
+        if (!shouldRun(workId) || !lock.tryLock()) return null
+        return scope.async {
             try {
+                guarded()
+            } finally {
+                lock.unlock()
+            }
+        }
+    }
+
+    private fun CanonizeWork.Outcome.toResult(added: Int): RefreshResult = when (this) {
+        is CanonizeWork.Outcome.Canonized -> if (added > 0) RefreshResult.NewItems(added) else RefreshResult.UpToDate
+        CanonizeWork.Outcome.Fresh -> RefreshResult.UpToDate
+        CanonizeWork.Outcome.NoWork -> RefreshResult.NoSource
+        is CanonizeWork.Outcome.NoVerifiedFeeds ->
+            if (failed.isEmpty()) RefreshResult.NoSource else RefreshResult.SourcesFailed(failed.map(::sourceLabel))
+        is CanonizeWork.Outcome.TooManyFailures -> RefreshResult.SourcesFailed(failed.map(::sourceLabel))
+        CanonizeWork.Outcome.PostFailed -> RefreshResult.ServerUnavailable
+    }
+
+    private fun sourceLabel(pkg: String): String =
+        pkg.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+
+    /** Enrich → canonize → materialize chapters for a canonical manga row.
+     *  [force] bypasses the re-open debounce and the canonize recency gate
+     *  for explicit user refreshes. Returns the run (null when skipped) so
+     *  manual refreshes can hold the spinner and report what was found. */
+    fun launchManga(workId: String, manga: Manga, force: Boolean = false): Deferred<RefreshResult>? {
+        return launchGuarded(workId, force, "manga") {
+            run {
                 var id = workId
                 var row = manga
                 // `mk:m:` rows are provisional local mints — re-resolve
@@ -81,8 +139,8 @@ class CanonicalPipelineRunner(
                 // Seeded rows arrive with empty provider_links — enrich
                 // first so golden-source selection has links to bind.
                 mangaBakaEnrich.run(id, row)
-                val outcome = canonizeWork.run(id, Carrier.MANGA)
-                canonicalChapterSync.sync(row, id)
+                val outcome = canonizeWork.run(id, Carrier.MANGA, force = force)
+                val added = canonicalChapterSync.sync(row, id).size
                 // Covers: recognized hi-res art (mangadex/anilist/...)
                 // is sticky and never restomped. Everything else —
                 // blank covers, and stored provider URLs that may be
@@ -123,22 +181,15 @@ class CanonicalPipelineRunner(
                         )
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logcat(LogPriority.WARN, e) { "[CanonicalPipeline] manga run failed for $workId" }
-            } finally {
-                lastRanAt[workId] = System.currentTimeMillis()
-                running.remove(workId)
+                outcome.toResult(added)
             }
         }
     }
 
     /** Same as [launchManga] for canonical novel/book rows. */
-    fun launchNovel(workId: String, novel: Novel, force: Boolean = false): Job? {
-        if ((!force && !shouldRun(workId)) || !running.add(workId)) return null
-        return scope.launch {
-            try {
+    fun launchNovel(workId: String, novel: Novel, force: Boolean = false): Deferred<RefreshResult>? {
+        return launchGuarded(workId, force, "novel") {
+            run {
                 var id = workId
                 var row = novel
                 if (id.startsWith(WorkIdMint.PREFIX)) {
@@ -148,8 +199,8 @@ class CanonicalPipelineRunner(
                     }
                 }
                 mangaBakaEnrich.run(id, row)
-                val outcome = canonizeWork.run(id, Carrier.BOOKS)
-                canonicalChapterSync.syncNovel(row, id)
+                val outcome = canonizeWork.run(id, Carrier.BOOKS, force = force)
+                val added = canonicalChapterSync.syncNovel(row, id).size
                 val storedCover = row.thumbnailUrl
                 if (storedCover.isNullOrBlank() ||
                     !eu.kanade.tachiyomi.data.cover.HiResCoverResolver.isPreferredCoverUrl(storedCover)
@@ -181,13 +232,7 @@ class CanonicalPipelineRunner(
                         )
                     }
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logcat(LogPriority.WARN, e) { "[CanonicalPipeline] novel run failed for $workId" }
-            } finally {
-                lastRanAt[workId] = System.currentTimeMillis()
-                running.remove(workId)
+                outcome.toResult(added)
             }
         }
     }
@@ -205,11 +250,11 @@ class CanonicalPipelineRunner(
      * and deliberately skips the cover pass — Cinemeta already supplies
      * show covers, and `carrierCoverUrl` is manga/novel-shaped.
      */
-    fun launchShows(workId: String, anime: Anime, force: Boolean = false): Job? {
-        if ((!force && !shouldRun(workId)) || !running.add(workId)) return null
-        return scope.launch {
-            try {
-                canonizeWork.run(workId, Carrier.SHOWS)
+    fun launchShows(workId: String, anime: Anime, force: Boolean = false): Deferred<RefreshResult>? {
+        return launchGuarded(workId, force, "shows") {
+            run {
+                val outcome = canonizeWork.run(workId, Carrier.SHOWS, force = force)
+                val before = episodeRepository.getEpisodeByAnimeId(anime.id).size
                 // 19-04: canonical hydration (canonical_episodes →
                 // episode rows) — overlays canon fields onto the
                 // materialized Cinemeta rows; user-owned fields are
@@ -224,13 +269,8 @@ class CanonicalPipelineRunner(
                         canon,
                     )
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                logcat(LogPriority.WARN, e) { "[CanonicalPipeline] shows run failed for $workId (anime ${anime.id})" }
-            } finally {
-                lastRanAt[workId] = System.currentTimeMillis()
-                running.remove(workId)
+                val after = episodeRepository.getEpisodeByAnimeId(anime.id).size
+                outcome.toResult((after - before).coerceAtLeast(0))
             }
         }
     }

@@ -1571,5 +1571,10 @@
     <string name="download_notification_finished_count">%1$d downloaded</string>
     <string name="download_notification_finished_failed">%1$d downloaded, %2$d failed</string>
     <string name="download_notification_failed_title">%1$d downloads failed</string>
+    <string name="refresh_up_to_date">Up to date</string>
+    <string name="refresh_no_source">No source available for this entry</string>
+    <string name="refresh_sources_failed">Couldn\'t reach %1$s</string>
+    <string name="refresh_server_unavailable">MikoDB is unavailable, try again later</string>
+    <string name="refresh_failed">Refresh failed</string>
 
 </resources>
