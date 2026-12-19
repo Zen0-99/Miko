@@ -39,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,7 +127,9 @@ data object DownloadsTab : Tab {
         val mangaDownloadCount = mangaDownloadList.sumOf { it.subItems.size }
         val novelDownloadCount = novelDownloadList.sumOf { it.subItems.size }
 
-        val state = rememberPagerState { 3 }
+        // A notification asks for the page of its own kind of download
+        val state = rememberPagerState(initialPage = DownloadsTabRequest.page ?: 0) { 3 }
+        LaunchedEffect(Unit) { DownloadsTabRequest.page = null }
         val snackbarHostState = remember { SnackbarHostState() }
 
         val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
@@ -192,10 +195,11 @@ data object DownloadsTab : Tab {
                                     overflow = TextOverflow.Ellipsis,
                                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 )
-                                if (animeDownloadCount > 0) {
+                                val totalDownloadCount = animeDownloadCount + mangaDownloadCount + novelDownloadCount
+                                if (totalDownloadCount > 0) {
                                     val pillAlpha = if (isSystemInDarkTheme()) 0.12f else 0.08f
                                     Pill(
-                                        text = "$animeDownloadCount",
+                                        text = "$totalDownloadCount",
                                         modifier = Modifier.padding(start = 4.dp),
                                         color = MaterialTheme.colorScheme.onBackground
                                             .copy(alpha = pillAlpha),
@@ -670,6 +674,12 @@ data object DownloadsTab : Tab {
             )
         }
     }
+}
+
+/** The page a notification wants the Downloads screen to open on, read once. */
+object DownloadsTabRequest {
+    @Volatile
+    var page: Int? = null
 }
 
 private fun <T : Any> List<T>.filterBy(query: String?, matching: (T, String) -> T?): List<T> {

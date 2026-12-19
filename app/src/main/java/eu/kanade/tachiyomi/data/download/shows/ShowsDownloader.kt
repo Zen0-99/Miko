@@ -110,7 +110,16 @@ class ShowsDownloader(
     /**
      * Notifier for the downloader state and progress.
      */
-    private val notifier by lazy { ShowsDownloadNotifier(context) }
+    private val notifier by lazy {
+        ShowsDownloadNotifier(context).also { notifier ->
+            // For "3 of 20": what is left, including the current download
+            notifier.remaining = {
+                queueState.value.count {
+                    it.status == ShowsDownload.State.QUEUE || it.status == ShowsDownload.State.DOWNLOADING
+                }
+            }
+        }
+    }
 
     /**
      * Coroutine scope used for download job scheduling

@@ -42,6 +42,11 @@ object Notifications {
     const val CHANNEL_DOWNLOADER_ERROR = "downloader_error_channel"
     const val ID_DOWNLOAD_CHAPTER_ERROR = -202
     const val ID_DOWNLOAD_EPISODE_ERROR = -204
+    const val ID_DOWNLOAD_NOVEL_PROGRESS = -205
+    const val ID_DOWNLOAD_NOVEL_ERROR = -206
+    const val ID_DOWNLOAD_CHAPTER_COMPLETE = -207
+    const val ID_DOWNLOAD_EPISODE_COMPLETE = -208
+    const val ID_DOWNLOAD_NOVEL_COMPLETE = -209
 
     /**
      * Notification channel and ids used by the library updater.

@@ -24,5 +24,7 @@ object Constants {
     const val SHORTCUT_NOVELEXTENSIONS = "eu.kanade.tachiyomi.NOVELEXTENSIONS"
     const val SHORTCUT_ANIME_DOWNLOADS = "eu.kanade.tachiyomi.SHOW_ANIME_DOWNLOADS"
     const val SHORTCUT_DOWNLOADS = "eu.kanade.tachiyomi.SHOW_DOWNLOADS"
+    /** Which Downloads page to open: 0 shows, 1 manga, 2 novels. */
+    const val DOWNLOADS_TAB_EXTRA = "eu.kanade.tachiyomi.DOWNLOADS_TAB"
     const val SHORTCUT_AUDIOBOOK = "eu.kanade.tachiyomi.SHOW_AUDIOBOOK_PLAYER"
 }

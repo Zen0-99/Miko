@@ -1,5 +1,6 @@
 package eu.kanade.presentation.entries.manga.components
 
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -8,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -67,34 +69,36 @@ fun ChapterDownloadIndicator(
     onCarrierPick: ((String) -> Unit)? = null,
 ) {
     val iconTint = accentColor ?: MaterialTheme.colorScheme.onSurface
-    when (val downloadState = downloadStateProvider()) {
-        MangaDownload.State.NOT_DOWNLOADED -> NotDownloadedIndicator(
-            enabled = enabled,
-            modifier = modifier,
-            onClick = onClick,
-            iconTint = iconTint,
-            downloadCarriers = downloadCarriers,
-            onCarrierPick = onCarrierPick,
-        )
-        MangaDownload.State.QUEUE, MangaDownload.State.DOWNLOADING -> DownloadingIndicator(
-            enabled = enabled,
-            modifier = modifier,
-            downloadState = downloadState,
-            downloadProgressProvider = downloadProgressProvider,
-            onClick = onClick,
-            iconTint = iconTint,
-        )
-        MangaDownload.State.DOWNLOADED -> DownloadedIndicator(
-            enabled = enabled,
-            modifier = modifier,
-            onClick = onClick,
-            iconTint = iconTint,
-        )
-        MangaDownload.State.ERROR -> ErrorIndicator(
-            enabled = enabled,
-            modifier = modifier,
-            onClick = onClick,
-        )
+    Crossfade(targetState = downloadStateProvider(), label = "download state") { downloadState ->
+        when (downloadState) {
+            MangaDownload.State.NOT_DOWNLOADED -> NotDownloadedIndicator(
+                enabled = enabled,
+                modifier = modifier,
+                onClick = onClick,
+                iconTint = iconTint,
+                downloadCarriers = downloadCarriers,
+                onCarrierPick = onCarrierPick,
+            )
+            MangaDownload.State.QUEUE, MangaDownload.State.DOWNLOADING -> DownloadingIndicator(
+                enabled = enabled,
+                modifier = modifier,
+                downloadState = downloadState,
+                downloadProgressProvider = downloadProgressProvider,
+                onClick = onClick,
+                iconTint = iconTint,
+            )
+            MangaDownload.State.DOWNLOADED -> DownloadedIndicator(
+                enabled = enabled,
+                modifier = modifier,
+                onClick = onClick,
+                iconTint = iconTint,
+            )
+            MangaDownload.State.ERROR -> ErrorIndicator(
+                enabled = enabled,
+                modifier = modifier,
+                onClick = onClick,
+            )
+        }
     }
 }
 
@@ -173,39 +177,54 @@ private fun DownloadingIndicator(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        val arrowColor: Color
-        val strokeColor = iconTint
-        val downloadProgress = downloadProgressProvider()
-        val indeterminate = downloadState == MangaDownload.State.QUEUE ||
-            (downloadState == MangaDownload.State.DOWNLOADING && downloadProgress == 0)
-        if (indeterminate) {
-            arrowColor = strokeColor
-            CircularProgressIndicator(
-                modifier = IndicatorModifier,
-                color = strokeColor,
-                strokeWidth = IndicatorStrokeWidth,
-                trackColor = Color.Transparent,
-                strokeCap = StrokeCap.Butt,
+        if (downloadState == MangaDownload.State.QUEUE) {
+            // Waiting its turn: a still clock, not a spinner that looks like activity
+            Icon(
+                imageVector = Icons.Outlined.Schedule,
+                contentDescription = stringResource(AYMR.strings.download_queue_status_queued),
+                modifier = Modifier.size(IndicatorSize),
+                tint = iconTint,
             )
         } else {
-            val animatedProgress by animateFloatAsState(
-                targetValue = downloadProgress / 100f,
-                animationSpec = ProgressIndicatorDefaults.ProgressAnimationSpec,
-                label = "progress",
-            )
-            arrowColor = if (animatedProgress < 0.5f) {
-                strokeColor
+            val arrowColor: Color
+            val strokeColor = iconTint
+            val downloadProgress = downloadProgressProvider()
+            val indeterminate = downloadProgress == 0
+            if (indeterminate) {
+                arrowColor = strokeColor
+                CircularProgressIndicator(
+                    modifier = IndicatorModifier,
+                    color = strokeColor,
+                    strokeWidth = IndicatorStrokeWidth,
+                    trackColor = Color.Transparent,
+                    strokeCap = StrokeCap.Butt,
+                )
             } else {
-                MaterialTheme.colorScheme.background
+                val animatedProgress by animateFloatAsState(
+                    targetValue = downloadProgress / 100f,
+                    animationSpec = ProgressIndicatorDefaults.ProgressAnimationSpec,
+                    label = "progress",
+                )
+                arrowColor = if (animatedProgress < 0.5f) {
+                    strokeColor
+                } else {
+                    MaterialTheme.colorScheme.background
+                }
+                CircularProgressIndicator(
+                    progress = { animatedProgress },
+                    modifier = IndicatorModifier,
+                    color = strokeColor,
+                    strokeWidth = IndicatorSize / 2,
+                    trackColor = Color.Transparent,
+                    strokeCap = StrokeCap.Butt,
+                    gapSize = 0.dp,
+                )
             }
-            CircularProgressIndicator(
-                progress = { animatedProgress },
-                modifier = IndicatorModifier,
-                color = strokeColor,
-                strokeWidth = IndicatorSize / 2,
-                trackColor = Color.Transparent,
-                strokeCap = StrokeCap.Butt,
-                gapSize = 0.dp,
+            Icon(
+                imageVector = Icons.Outlined.ArrowDownward,
+                contentDescription = stringResource(AYMR.strings.download_queue_status_downloading),
+                modifier = ArrowModifier,
+                tint = arrowColor,
             )
         }
         DropdownMenu(expanded = isMenuExpanded, onDismissRequest = { isMenuExpanded = false }) {
@@ -224,12 +243,6 @@ private fun DownloadingIndicator(
                 },
             )
         }
-        Icon(
-            imageVector = Icons.Outlined.ArrowDownward,
-            contentDescription = null,
-            modifier = ArrowModifier,
-            tint = arrowColor,
-        )
     }
 }
 
@@ -263,7 +276,7 @@ private fun DownloadedIndicator(
         )
         Icon(
             painter = painterResource(R.drawable.ic_download_item_24dp),
-            contentDescription = null,
+            contentDescription = stringResource(AYMR.strings.download_queue_status_downloaded),
             modifier = Modifier.size(IndicatorSize),
             tint = iconTint,
         )

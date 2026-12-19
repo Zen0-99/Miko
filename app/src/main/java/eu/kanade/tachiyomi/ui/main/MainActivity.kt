@@ -576,11 +576,15 @@ class MainActivity : BaseActivity() {
             Constants.SHORTCUT_NOVELEXTENSIONS -> HomeScreen.Tab.Browse(mode = ContentMode.NOVEL)
             Constants.SHORTCUT_DOWNLOADS -> {
                 navigator.popUntilRoot()
-                HomeScreen.Tab.More(toDownloads = true)
+                HomeScreen.Tab.More(
+                    toDownloads = true,
+                    downloadsTab = intent.getIntExtra(Constants.DOWNLOADS_TAB_EXTRA, -1)
+                        .takeIf { it in 0..2 },
+                )
             }
             Constants.SHORTCUT_ANIME_DOWNLOADS -> {
                 navigator.popUntilRoot()
-                HomeScreen.Tab.More(toDownloads = true)
+                HomeScreen.Tab.More(toDownloads = true, downloadsTab = 0)
             }
             Constants.SHORTCUT_AUDIOBOOK -> {
                 // Media-notification tap: surface the full player overlay

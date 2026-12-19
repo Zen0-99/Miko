@@ -60,7 +60,16 @@ class NovelDownloader(
     private val _queueState = MutableStateFlow<List<NovelDownload>>(emptyList())
     val queueState = _queueState.asStateFlow()
 
-    private val notifier by lazy { NovelDownloadNotifier(context) }
+    private val notifier by lazy {
+        NovelDownloadNotifier(context).also { notifier ->
+            // For "3 of 20": what is left, including the current download
+            notifier.remaining = {
+                queueState.value.count {
+                    it.status == NovelDownload.State.QUEUE || it.status == NovelDownload.State.DOWNLOADING
+                }
+            }
+        }
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

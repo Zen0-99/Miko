@@ -123,6 +123,7 @@ import eu.kanade.presentation.util.navTransitionProgress
 import eu.kanade.tachiyomi.data.library.LibraryUpdateProgressBus
 import eu.kanade.tachiyomi.ui.browse.BrowseTab
 import eu.kanade.tachiyomi.ui.download.DownloadsTab
+import eu.kanade.tachiyomi.ui.download.DownloadsTabRequest
 import eu.kanade.tachiyomi.ui.entries.manga.MangaScreen
 import eu.kanade.tachiyomi.ui.entries.novel.NovelScreen
 import eu.kanade.tachiyomi.ui.entries.shows.ShowsScreen
@@ -525,6 +526,7 @@ object HomeScreen : Screen() {
                             }
                         }
                         if (it is Tab.More && it.toDownloads) {
+                            DownloadsTabRequest.page = it.downloadsTab
                             navigator.push(DownloadsTab)
                         }
                     }
@@ -779,7 +781,7 @@ object HomeScreen : Screen() {
         /** Opens the Updates tab and switches to the Fetching sub-tab. */
         data object Fetching : Tab
         data class Browse(val mode: ContentMode? = null) : Tab
-        data class More(val toDownloads: Boolean) : Tab
+        data class More(val toDownloads: Boolean, val downloadsTab: Int? = null) : Tab
     }
 }
 

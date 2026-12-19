@@ -3,12 +3,10 @@ package eu.kanade.tachiyomi.data.download.manga
 import android.app.PendingIntent
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.os.Handler
-import android.os.Looper
-import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.core.security.SecurityPreferences
+import eu.kanade.tachiyomi.data.download.DownloadNotificationBatch
 import eu.kanade.tachiyomi.data.download.manga.model.MangaDownload
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
@@ -17,12 +15,12 @@ import eu.kanade.tachiyomi.util.lang.chop
 import eu.kanade.tachiyomi.util.system.cancelNotification
 import eu.kanade.tachiyomi.util.system.notificationBuilder
 import eu.kanade.tachiyomi.util.system.notify
-import eu.kanade.tachiyomi.util.system.toast
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.aniyomi.AYMR
 import uy.kohesive.injekt.injectLazy
 import java.util.regex.Pattern
+import kotlin.time.Duration.Companion.minutes
 
 /**
  * DownloadNotifier is used to show notifications when downloading one or multiple chapters.
@@ -32,6 +30,12 @@ import java.util.regex.Pattern
 internal class MangaDownloadNotifier(private val context: Context) {
 
     private val preferences: SecurityPreferences by injectLazy()
+
+    private val batch = DownloadNotificationBatch()
+
+    /** Downloads still waiting, including the current one. Set by the downloader. */
+    @Volatile
+    var remaining: () -> Int = { 1 }
 
     private val progressNotificationBuilder by lazy {
         context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_PROGRESS) {
@@ -75,6 +79,12 @@ internal class MangaDownloadNotifier(private val context: Context) {
      * @param download download object containing download information.
      */
     fun onProgressChange(download: MangaDownload) {
+        if (batch.isNew) context.cancelNotification(Notifications.ID_DOWNLOAD_CHAPTER_ERROR)
+        val (position, total) = batch.position("${download.manga.title}:${download.chapter.name}", remaining())
+        val size = download.pages?.size ?: return
+        // Every page is a step; two updates a second are enough to look smooth.
+        if (isDownloading && !batch.shouldPost(force = download.downloadedImages >= size)) return
+
         with(progressNotificationBuilder) {
             if (!isDownloading) {
                 setSmallIcon(android.R.drawable.stat_sys_download)
@@ -98,7 +108,14 @@ internal class MangaDownloadNotifier(private val context: Context) {
             val downloadingProgressText = context.stringResource(
                 MR.strings.chapter_downloading_progress,
                 download.downloadedImages,
-                download.pages!!.size,
+                size,
+            )
+            setSubText(
+                if (total > 1) {
+                    context.stringResource(AYMR.strings.download_notification_position, position, total)
+                } else {
+                    null
+                },
             )
 
             if (preferences.hideNotificationContent().get()) {
@@ -115,7 +132,7 @@ internal class MangaDownloadNotifier(private val context: Context) {
                 setContentText(downloadingProgressText)
             }
 
-            setProgress(download.pages!!.size, download.downloadedImages, false)
+            setProgress(size, download.downloadedImages, false)
             setOngoing(true)
 
             show(Notifications.ID_DOWNLOAD_CHAPTER_PROGRESS)
@@ -163,6 +180,32 @@ internal class MangaDownloadNotifier(private val context: Context) {
 
         // Reset states to default
         isDownloading = false
+
+        val done = batch.succeededCount
+        if (done > 0) {
+            val failed = batch.failedCount
+            with(progressNotificationBuilder) {
+                setContentTitle(context.stringResource(AYMR.strings.download_notification_finished))
+                setContentText(
+                    if (failed > 0) {
+                        context.stringResource(AYMR.strings.download_notification_finished_failed, done, failed)
+                    } else {
+                        context.stringResource(AYMR.strings.download_notification_finished_count, done)
+                    },
+                )
+                setSubText(null)
+                setSmallIcon(android.R.drawable.stat_sys_download_done)
+                setProgress(0, 0, false)
+                setOngoing(false)
+                setAutoCancel(true)
+                setTimeoutAfter(10.minutes.inWholeMilliseconds)
+                clearActions()
+                setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
+
+                show(Notifications.ID_DOWNLOAD_CHAPTER_COMPLETE)
+            }
+        }
+        batch.reset()
     }
 
     /**
@@ -208,18 +251,27 @@ internal class MangaDownloadNotifier(private val context: Context) {
      * @param mangaId the id of the entry that the error occurred on
      */
     fun onError(error: String? = null, chapter: String? = null, mangaTitle: String? = null, mangaId: Long? = null) {
-        // Create notification
+        val key = if (mangaTitle != null && chapter != null) "$mangaTitle:$chapter" else null
+        val count = batch.fail(key)
+        // One notification for all failures of the run; Retry puts them back in line.
         with(errorNotificationBuilder) {
             setContentTitle(
-                mangaTitle?.plus(": $chapter") ?: context.stringResource(
-                    MR.strings.download_notifier_downloader_title,
-                ),
+                when {
+                    count > 1 -> context.stringResource(AYMR.strings.download_notification_failed_title, count)
+                    mangaTitle != null -> "$mangaTitle: $chapter"
+                    else -> context.stringResource(MR.strings.download_notifier_downloader_title)
+                },
             )
             setContentText(error ?: context.stringResource(MR.strings.download_notifier_unknown_error))
             setSmallIcon(R.drawable.ic_warning_white_24dp)
             clearActions()
             setContentIntent(NotificationHandler.openDownloadManagerPendingActivity(context))
-            if (mangaId != null) {
+            addAction(
+                R.drawable.ic_refresh_24dp,
+                context.stringResource(MR.strings.action_retry),
+                NotificationReceiver.resumeDownloadsPendingBroadcast(context),
+            )
+            if (mangaId != null && count == 1) {
                 addAction(
                     R.drawable.ic_book_24dp,
                     context.stringResource(AYMR.strings.action_show_manga),
@@ -229,12 +281,6 @@ internal class MangaDownloadNotifier(private val context: Context) {
             setProgress(0, 0, false)
 
             show(Notifications.ID_DOWNLOAD_CHAPTER_ERROR)
-        }
-
-        // Notifications can be muted — surface the failure as a toast too
-        val toastText = error ?: context.stringResource(MR.strings.download_notifier_unknown_error)
-        Handler(Looper.getMainLooper()).post {
-            context.toast(toastText, Toast.LENGTH_LONG)
         }
 
         // Reset download information

@@ -9,6 +9,7 @@ import androidx.core.net.toUri
 import eu.kanade.tachiyomi.core.common.Constants
 import eu.kanade.tachiyomi.data.backup.restore.BackupRestoreJob
 import eu.kanade.tachiyomi.data.download.manga.MangaDownloadManager
+import eu.kanade.tachiyomi.data.download.novel.NovelDownloadManager
 import eu.kanade.tachiyomi.data.download.shows.ShowsDownloadManager
 import eu.kanade.tachiyomi.data.library.LibraryUpdateProgressBus
 import eu.kanade.tachiyomi.data.library.manga.MangaLibraryUpdateJob
@@ -61,6 +62,7 @@ class NotificationReceiver : BroadcastReceiver() {
     private val updateEpisode: UpdateEpisode by injectLazy()
     private val mangaDownloadManager: MangaDownloadManager by injectLazy()
     private val animeDownloadManager: ShowsDownloadManager by injectLazy()
+    private val novelDownloadManager: NovelDownloadManager by injectLazy()
 
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
@@ -80,6 +82,9 @@ class NotificationReceiver : BroadcastReceiver() {
             ACTION_PAUSE_ANIME_DOWNLOADS -> animeDownloadManager.pauseDownloads()
             // Clear the download queue
             ACTION_CLEAR_ANIME_DOWNLOADS -> animeDownloadManager.clearQueue()
+            ACTION_RESUME_NOVEL_DOWNLOADS -> novelDownloadManager.startDownloads()
+            ACTION_PAUSE_NOVEL_DOWNLOADS -> novelDownloadManager.pauseDownloads()
+            ACTION_CLEAR_NOVEL_DOWNLOADS -> novelDownloadManager.clearQueue()
             // Launch share activity and dismiss notification
             ACTION_SHARE_IMAGE ->
                 shareImage(
@@ -417,6 +422,10 @@ class NotificationReceiver : BroadcastReceiver() {
         private const val ACTION_PAUSE_ANIME_DOWNLOADS = "$ID.$NAME.ACTION_PAUSE_ANIME_DOWNLOADS"
         private const val ACTION_CLEAR_ANIME_DOWNLOADS = "$ID.$NAME.ACTION_CLEAR_ANIME_DOWNLOADS"
 
+        private const val ACTION_RESUME_NOVEL_DOWNLOADS = "$ID.$NAME.ACTION_RESUME_NOVEL_DOWNLOADS"
+        private const val ACTION_PAUSE_NOVEL_DOWNLOADS = "$ID.$NAME.ACTION_PAUSE_NOVEL_DOWNLOADS"
+        private const val ACTION_CLEAR_NOVEL_DOWNLOADS = "$ID.$NAME.ACTION_CLEAR_NOVEL_DOWNLOADS"
+
         private const val ACTION_DISMISS_NOTIFICATION = "$ID.$NAME.ACTION_DISMISS_NOTIFICATION"
 
         private const val EXTRA_URI = "$ID.$NAME.URI"
@@ -425,6 +434,27 @@ class NotificationReceiver : BroadcastReceiver() {
         private const val EXTRA_MANGA_ID = "$ID.$NAME.EXTRA_MANGA_ID"
         private const val EXTRA_CHAPTER_ID = "$ID.$NAME.EXTRA_CHAPTER_ID"
         private const val EXTRA_CHAPTER_URL = "$ID.$NAME.EXTRA_CHAPTER_URL"
+
+        private fun novelDownloadsBroadcast(context: Context, downloadAction: String): PendingIntent {
+            val intent = Intent(context, NotificationReceiver::class.java).apply {
+                action = downloadAction
+            }
+            return PendingIntent.getBroadcast(
+                context,
+                0,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+        }
+
+        internal fun resumeNovelDownloadsPendingBroadcast(context: Context) =
+            novelDownloadsBroadcast(context, ACTION_RESUME_NOVEL_DOWNLOADS)
+
+        internal fun pauseNovelDownloadsPendingBroadcast(context: Context) =
+            novelDownloadsBroadcast(context, ACTION_PAUSE_NOVEL_DOWNLOADS)
+
+        internal fun clearNovelDownloadsPendingBroadcast(context: Context) =
+            novelDownloadsBroadcast(context, ACTION_CLEAR_NOVEL_DOWNLOADS)
 
         /**
          * Returns a [PendingIntent] that resumes the download of a chapter

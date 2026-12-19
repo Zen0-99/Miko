@@ -116,7 +116,16 @@ class MangaDownloader(
     /**
      * Notifier for the downloader state and progress.
      */
-    private val notifier by lazy { MangaDownloadNotifier(context) }
+    private val notifier by lazy {
+        MangaDownloadNotifier(context).also { notifier ->
+            // For "3 of 20": what is left, including the current download
+            notifier.remaining = {
+                queueState.value.count {
+                    it.status == MangaDownload.State.QUEUE || it.status == MangaDownload.State.DOWNLOADING
+                }
+            }
+        }
+    }
 
     /**
      * The throttler used to control the download speed.
