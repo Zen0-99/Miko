@@ -885,6 +885,8 @@ fun EntryHeroLoadingPreview(
      *  horizontal pan — the preview matches that crop so the morph doesn't
      *  visibly zoom mid-flight. */
     panOversize: Boolean = false,
+    /** Optional back handler so users can leave while an entry is still loading. */
+    navigateUp: (() -> Unit)? = null,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         if (cover != null) {
@@ -1170,7 +1172,8 @@ fun EntryHeroLoadingPreview(
             // in place through Loading and hands off to the EntryToolbar's
             // up button without a pop.
             IconButton(
-                onClick = { },
+                onClick = { navigateUp?.invoke() },
+                enabled = navigateUp != null,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(top = toolbarIconTop, start = 4.dp)
@@ -1178,7 +1181,7 @@ fun EntryHeroLoadingPreview(
                     .then(
                         heroSharedBoundsModifier(
                             NAV_LEADING_ICON_SHARED_KEY,
-                            HeroSharedKind.Text,
+                            HeroSharedKind.NavIcon,
                         ),
                     ),
             ) {

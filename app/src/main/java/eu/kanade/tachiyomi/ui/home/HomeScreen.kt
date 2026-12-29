@@ -933,7 +933,7 @@ private fun FloatingGlassTopBar(
                     .then(
                         heroSharedBoundsModifier(
                             NAV_LEADING_ICON_SHARED_KEY,
-                            HeroSharedKind.Text,
+                            HeroSharedKind.NavIcon,
                         ),
                     ),
             )
@@ -999,7 +999,7 @@ private fun SearchFirstTopBarContent(
                                 .then(
                                     heroSharedBoundsModifier(
                                         NAV_LEADING_ICON_SHARED_KEY,
-                                        HeroSharedKind.Text,
+                                        HeroSharedKind.NavIcon,
                                     ),
                                 ),
                             contentAlignment = Alignment.Center,

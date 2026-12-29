@@ -4,9 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,7 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -304,20 +301,15 @@ fun NovelScreen(
             )
         }
 
-        // Mint veil — a canonical mint is running on-device; the entry
-        // redirects to its `miko:` row when it lands. A dim scrim +
-        // elevated progress dot, no copy: the transition itself carries
-        // the meaning.
+        // Mint indicator — a canonical mint is running on-device; the entry
+        // redirects to its `miko:` row when it lands. Non-blocking floating
+        // pill so the user can always tap Back or leave mid-mint.
         if (state.isMinting) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.35f))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {},
-                contentAlignment = Alignment.Center,
+                    .padding(bottom = 24.dp),
+                contentAlignment = Alignment.BottomCenter,
             ) {
                 Surface(
                     shape = CircleShape,
@@ -326,11 +318,11 @@ fun NovelScreen(
                     shadowElevation = 6.dp,
                 ) {
                     Box(
-                        modifier = Modifier.size(64.dp),
+                        modifier = Modifier.size(56.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(36.dp),
+                            modifier = Modifier.size(30.dp),
                             strokeWidth = 3.dp,
                             color = state.accentColor ?: MaterialTheme.colorScheme.primary,
                         )

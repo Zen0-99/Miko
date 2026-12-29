@@ -80,35 +80,31 @@ fun EntryContinueRow(
             onActiveColor = onAccent,
             onClick = onFavoriteClick,
         )
+        val tintedSurface = accentTintedSurface(
+            accent = accent,
+            background = MaterialTheme.colorScheme.background,
+            dimmed = false,
+        )
         Row(
             modifier = Modifier
                 .then(heroSharedBoundsModifier(sharedKey, HeroSharedKind.Container))
                 .weight(1f)
                 .padding(horizontal = 8.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(
-                    if (actionsEnabled) {
-                        accent
-                    } else {
-                        // Disabled ("All up to date") — the entry accent
-                        // darkened into a muted surface, same recipe as
-                        // the chapter cards.
-                        accentTintedSurface(
-                            accent = accent,
-                            background = MaterialTheme.colorScheme.background,
-                            dimmed = false,
-                        )
-                    },
-                ),
+                .background(if (actionsEnabled) accent else tintedSurface),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             actions.forEachIndexed { index, action ->
                 val contentColor = if (actionsEnabled) {
                     onAccent
                 } else {
-                    // Disabled ("All up to date") — accent text on the
-                    // accent-tinted surface, same as the pill rows.
-                    accent
+                    // Disabled ("All up to date") — accent text when readable
+                    // on the tinted surface; otherwise fall back to high-contrast ink.
+                    if (contrastRatio(accent, tintedSurface) >= 4.5f) {
+                        accent
+                    } else {
+                        contrastingOn(tintedSurface)
+                    }
                 }
                 ActionZone(
                     icon = action.icon,

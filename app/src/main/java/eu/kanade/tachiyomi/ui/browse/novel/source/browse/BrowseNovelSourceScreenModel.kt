@@ -205,6 +205,9 @@ class BrowseNovelSourceScreenModel(
                         }
                     }
                 }
+                // If the listing finished normally with zero items, emit emptyList()
+                // so the UI leaves the loading spinner and shows "No results found".
+                if (accumulated.isEmpty()) emit(emptyList())
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // Don't catch CancellationException — transformLatest needs it
                 // to properly cancel previous fetches. Re-throw to let the

@@ -537,6 +537,16 @@ class MangaScreenModel(
             val availableScanlatorsDeferred = async { getAvailableScanlators.await(mangaId) }
             val excludedScanlatorsDeferred = async { getExcludedScanlators.await(mangaId) }
 
+            val isCanonical = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.isCanonicalUrl(manga.url)
+            val canonicalWorkId = if (isCanonical) {
+                eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.workIdFromMangaUrl(manga.url)
+            } else {
+                null
+            }
+            val volumesDeferred = async {
+                canonicalWorkId?.let { canonicalVolumes.peek(it)?.takeIf { v -> v.groupable() } }
+            }
+
             // Cold opens: paint the entry as soon as the row + source
             // resolve. Chapter items stream in through the DB subscriber
             // and the full emit below — awaiting the mapping here is
@@ -550,16 +560,17 @@ class MangaScreenModel(
                     availableScanlators = emptySet(),
                     excludedScanlators = emptySet(),
                     isRefreshingData = true,
+                    volumes = volumesDeferred.await(),
                 )
             }
 
             val chapters = chaptersDeferred.await()
+            val cachedVolumes = volumesDeferred.await()
             flagsDeferred.await()
 
             // Canonical rows have no backing extension — details/chapters
             // come from the canonical chapter pipeline (12-04), not the
             // stub source.
-            val isCanonical = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.isCanonicalUrl(manga.url)
             val needRefreshInfo = !manga.initialized && !isCanonical
             val needRefreshChapter = chapters.isEmpty() && !isCanonical
 
@@ -613,6 +624,7 @@ class MangaScreenModel(
                     carrierMatrix = p?.carrierMatrix,
                     preferredCarrier = p?.preferredCarrier,
                     chapterCarriers = p?.chapterCarriers ?: emptyMap(),
+                    volumes = cachedVolumes ?: p?.volumes,
                 )
             }
 

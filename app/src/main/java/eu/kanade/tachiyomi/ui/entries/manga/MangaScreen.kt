@@ -257,6 +257,7 @@ class MangaScreen(
                 heroContentPadding = 440.dp,
                 title = previewTitle,
                 logo = previewLogo,
+                navigateUp = navigator::pop,
             )
             return
         }

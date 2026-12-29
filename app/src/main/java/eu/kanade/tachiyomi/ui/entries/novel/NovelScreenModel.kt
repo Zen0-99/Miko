@@ -523,6 +523,16 @@ class NovelScreenModel(
                 }
             }
 
+            val isCanonical = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.isCanonicalUrl(novel.url)
+            val canonicalWorkId = if (isCanonical) {
+                eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.workIdFromNovelUrl(novel.url)
+            } else {
+                null
+            }
+            val volumesDeferred = async {
+                canonicalWorkId?.let { canonicalVolumes.peek(it)?.takeIf { v -> v.groupable() } }
+            }
+
             // Cold opens: paint the entry as soon as the row + source
             // resolve. Chapter items (per-chapter download/audio state)
             // stream in through the DB subscriber and the full emit
@@ -535,15 +545,16 @@ class NovelScreenModel(
                     isFromSource = isFromSource,
                     chapters = emptyList(),
                     isRefreshingData = true,
+                    volumes = volumesDeferred.await(),
                 )
             }
 
             val chapters = chaptersDeferred.await()
+            val cachedVolumes = volumesDeferred.await()
 
             // Canonical rows have no backing extension — details/chapters
             // come from the canonical chapter pipeline (12-04), not the
             // stub source.
-            val isCanonical = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.isCanonicalUrl(novel.url)
             val needRefreshInfo = !novel.initialized && !isCanonical
             // For book sources (Anna's Archive, Library Genesis), don't auto-fetch chapters when
             // empty — the user must manually press "Download book" to trigger
@@ -609,6 +620,7 @@ class NovelScreenModel(
                     // block must not flash off and back mid-transition.
                     audioEditions = p?.audioEditions ?: emptyList(),
                     audioPartOf = p?.audioPartOf,
+                    volumes = cachedVolumes ?: p?.volumes,
                 )
             }
 
@@ -2756,14 +2768,7 @@ class NovelScreenModel(
         val isCanonical = eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.isCanonicalUrl(novel.url)
         val carrierSourceIds = if (isCanonical) {
             eu.kanade.tachiyomi.data.mikodb.CanonicalCatalog.workIdFromNovelUrl(novel.url)
-                ?.let { workId ->
-                    runCatching {
-                        workCarriers.forWork(
-                            workId,
-                            eu.kanade.tachiyomi.data.mikodb.WorkIdResolver.MEDIUM_BOOKS,
-                        ).carriers
-                    }.getOrNull()
-                }
+                ?.let { workId -> workCarriers.peek(workId)?.carriers }
                 ?.flatMap { it.sourceIds }
                 .orEmpty()
         } else {

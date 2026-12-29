@@ -209,7 +209,7 @@ fun AppBar(
                                 // appearing only at the end.
                                 modifier = heroSharedBoundsModifier(
                                     NAV_LEADING_ICON_SHARED_KEY,
-                                    HeroSharedKind.Text,
+                                    HeroSharedKind.NavIcon,
                                 ),
                             ) {
                                 UpIcon(navigationIcon = navigationIcon)

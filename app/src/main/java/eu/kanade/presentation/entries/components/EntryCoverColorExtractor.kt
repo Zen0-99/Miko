@@ -11,7 +11,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.graphics.ColorUtils
@@ -116,7 +115,7 @@ fun rememberOnAccentColor(
     fallback: Color = MaterialTheme.colorScheme.onPrimary,
 ): Color {
     val target = if (accentColor != null) {
-        if (accentColor.luminance() > 0.5f) Color.Black else Color.White
+        contrastingOn(accentColor)
     } else {
         fallback
     }

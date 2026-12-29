@@ -39,13 +39,13 @@ import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import eu.kanade.presentation.components.AppBar
 import eu.kanade.presentation.components.AppBarTitle
+import eu.kanade.presentation.entries.components.contrastingOn
 import eu.kanade.tachiyomi.R
 import eu.kanade.tachiyomi.ui.reader.novel.NovelReaderBackgroundTexture
 
@@ -65,7 +65,7 @@ fun NovelReaderTopBar(
     // Use the reader background color (semi-transparent) instead of theme
     // surface — matches the reader's actual background (sepia, black, etc.)
     val backgroundColor = readerBackgroundColor.copy(alpha = 0.9f)
-    val onColor = if (readerBackgroundColor.luminance() > 0.5f) Color.Black else MaterialTheme.colorScheme.onSurface
+    val onColor = contrastingOn(readerBackgroundColor)
 
     AppBar(
         modifier = modifier,
@@ -122,7 +122,7 @@ fun NovelReaderBottomBar(
 ) {
     // Floating rounded pill using the reader background color.
     val pillColor = readerBackgroundColor.copy(alpha = 0.9f)
-    val onColor = if (readerBackgroundColor.luminance() > 0.5f) Color.Black else MaterialTheme.colorScheme.onSurface
+    val onColor = contrastingOn(readerBackgroundColor)
 
     Row(
         modifier = modifier
@@ -289,10 +289,7 @@ fun NovelPhoneInfoOverlay(
     fadeHeight: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val textColor = when {
-        backgroundColor.luminance() > 0.5f -> androidx.compose.ui.graphics.Color.Black
-        else -> MaterialTheme.colorScheme.onSurface
-    }
+    val textColor = contrastingOn(backgroundColor)
 
     // Time
     val timeText = remember {

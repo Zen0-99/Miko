@@ -277,6 +277,7 @@ class ShowsScreen(
                 title = previewTitle,
                 logo = previewLogo,
                 panOversize = true,
+                navigateUp = navigator::pop,
             )
             return
         }
